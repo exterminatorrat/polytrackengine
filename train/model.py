@@ -49,26 +49,57 @@ class RunningMeanStd:
         self.count = float(state["count"])
 
 
+def _make_activation(name: str) -> nn.Module:
+    if name == "silu":
+        return nn.SiLU()
+    if name == "tanh":
+        return nn.Tanh()
+    raise ValueError(f"Unsupported activation: {name}")
+
+
+def _build_mlp(
+    in_dim: int,
+    hidden_dim: int,
+    out_dim: int,
+    out_std: float,
+    use_layer_norm: bool,
+    activation: str,
+) -> nn.Sequential:
+    layers: list[nn.Module] = [_layer_init(nn.Linear(in_dim, hidden_dim))]
+    if use_layer_norm:
+        layers.append(nn.LayerNorm(hidden_dim))
+    layers.append(_make_activation(activation))
+    layers.append(_layer_init(nn.Linear(hidden_dim, hidden_dim)))
+    if use_layer_norm:
+        layers.append(nn.LayerNorm(hidden_dim))
+    layers.append(_make_activation(activation))
+    layers.append(_layer_init(nn.Linear(hidden_dim, out_dim), std=out_std))
+    return nn.Sequential(*layers)
+
+
 class ActorCritic(nn.Module):
-    def __init__(self, obs_dim: int, num_actions: int, hidden_dim: int = 256):
+    def __init__(
+        self,
+        obs_dim: int,
+        num_actions: int,
+        hidden_dim: int = 256,
+        use_layer_norm: bool = False,
+        activation: str = "tanh",
+    ):
         super().__init__()
         self.obs_dim = obs_dim
         self.num_actions = num_actions
         self.hidden_dim = hidden_dim
+        self.use_layer_norm = use_layer_norm
+        self.activation = activation
 
-        self.actor = nn.Sequential(
-            _layer_init(nn.Linear(obs_dim, hidden_dim)),
-            nn.Tanh(),
-            _layer_init(nn.Linear(hidden_dim, hidden_dim)),
-            nn.Tanh(),
-            _layer_init(nn.Linear(hidden_dim, num_actions), std=0.01),
+        self.actor = _build_mlp(
+            obs_dim, hidden_dim, num_actions, out_std=0.01,
+            use_layer_norm=use_layer_norm, activation=activation,
         )
-        self.critic = nn.Sequential(
-            _layer_init(nn.Linear(obs_dim, hidden_dim)),
-            nn.Tanh(),
-            _layer_init(nn.Linear(hidden_dim, hidden_dim)),
-            nn.Tanh(),
-            _layer_init(nn.Linear(hidden_dim, 1), std=1.0),
+        self.critic = _build_mlp(
+            obs_dim, hidden_dim, 1, out_std=1.0,
+            use_layer_norm=use_layer_norm, activation=activation,
         )
 
     def get_value(self, x: torch.Tensor) -> torch.Tensor:

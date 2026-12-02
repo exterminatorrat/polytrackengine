@@ -4,6 +4,7 @@ import os
 import shutil
 import struct
 import subprocess
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -18,6 +19,7 @@ _CMD_RESET = 1
 _CMD_STEP = 2
 _CMD_EXPORT_REPLAY = 3
 _CMD_CLOSE = 4
+_CMD_RESET_PREFIX = 5
 
 _RESET_BYTES = OBS_DIM * 4
 _STEP_META_FMT = "<fiifffiI"  # reward, frames, finishFrames, speed, progress, maxProgress, cp, flags
@@ -57,7 +59,7 @@ class _NodeWorkerHandle:
         self,
         track_path: str | Path,
         max_frames: int = 60000,
-        wall_impulse_threshold: float | None = 500.0,
+        wall_impulse_threshold: float | None = 20.0,
     ):
         node_bin = _find_node()
         thresh_arg = (
@@ -77,6 +79,13 @@ class _NodeWorkerHandle:
     def send_reset(self) -> None:
         assert self.proc.stdin is not None
         self.proc.stdin.write(struct.pack("<BBH", _CMD_RESET, 0, 0))
+        self.proc.stdin.flush()
+
+    def send_reset_prefix(self, actions: Sequence[int] | np.ndarray, substeps: int) -> None:
+        assert self.proc.stdin is not None
+        act_bytes = bytes(int(a) & 0xFF for a in actions)
+        header = struct.pack("<BBHH", _CMD_RESET_PREFIX, 0, len(act_bytes), int(substeps))
+        self.proc.stdin.write(header + act_bytes)
         self.proc.stdin.flush()
 
     def recv_reset(self) -> np.ndarray:
@@ -99,6 +108,7 @@ class _NodeWorkerHandle:
         terminated = bool(flags & 1)
         truncated = bool(flags & 2)
         has_finished = bool(flags & 4)
+        is_prefix = bool(flags & 8)
         info = {
             "frames": frames,
             "finish_frames": None if finish_frames < 0 else finish_frames,
@@ -107,6 +117,7 @@ class _NodeWorkerHandle:
             "max_progress_m": max_progress,
             "checkpoint": cp,
             "has_finished": has_finished,
+            "is_prefix": is_prefix,
         }
         return obs, float(reward), terminated, truncated, info
 
@@ -139,7 +150,7 @@ class PolyTrackEnv(gym.Env):
         track_path: str | Path = _DEFAULT_TRACK,
         substeps: int = 50,
         max_frames: int = 60000,
-        wall_impulse_threshold: float | None = 500.0,
+        wall_impulse_threshold: float | None = 20.0,
     ):
         super().__init__()
         self.track_path = Path(track_path)
@@ -161,6 +172,13 @@ class PolyTrackEnv(gym.Env):
         self._worker.send_reset()
         obs = self._worker.recv_reset()
         return obs, {}
+
+    def reset_with_prefix(
+        self, actions: Sequence[int] | np.ndarray
+    ) -> tuple[np.ndarray, dict[str, Any]]:
+        self._worker.send_reset_prefix(actions, self.substeps)
+        obs = self._worker.recv_reset()
+        return obs, {"is_prefix": True}
 
     def step(
         self, action: int
@@ -190,7 +208,7 @@ class PolyTrackVecEnv:
         substeps: int = 50,
         max_frames: int = 60000,
         capture_finish_replay: bool = True,
-        wall_impulse_threshold: float | None = 500.0,
+        wall_impulse_threshold: float | None = 20.0,
     ):
         self.num_envs = int(num_envs)
         self.track_path = Path(track_path)
@@ -207,15 +225,26 @@ class PolyTrackVecEnv:
             _NodeWorkerHandle(self.track_path, self.max_frames, self.wall_impulse_threshold)
             for _ in range(self.num_envs)
         ]
+        self.is_prefix = np.zeros(self.num_envs, dtype=np.bool_)
 
     def reset(self) -> np.ndarray:
+        self.is_prefix.fill(False)
         for w in self._workers:
             w.send_reset()
         obs = np.stack([w.recv_reset() for w in self._workers], axis=0)
         return obs
 
+    def reset_with_prefix(
+        self, env_idx: int, actions: Sequence[int] | np.ndarray
+    ) -> np.ndarray:
+        self._workers[env_idx].send_reset_prefix(actions, self.substeps)
+        self.is_prefix[env_idx] = True
+        return self._workers[env_idx].recv_reset()
+
     def step(
-        self, actions: np.ndarray | list[int]
+        self,
+        actions: np.ndarray | list[int],
+        prefix_sampler: Callable[[int], Sequence[int] | None] | None = None,
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, list[dict[str, Any]]]:
         for w, act in zip(self._workers, actions):
             w.send_step(int(act), self.substeps)
@@ -229,19 +258,26 @@ class PolyTrackVecEnv:
         reset_indices: list[int] = []
         for i, w in enumerate(self._workers):
             ob, rew, term, trunc, info = w.recv_step()
+            info["is_prefix"] = bool(self.is_prefix[i])
             obs_list.append(ob)
             rewards[i] = rew
             terminateds[i] = term
             truncateds[i] = trunc
             if term or trunc:
-                if term and self.capture_finish_replay:
+                if term and self.capture_finish_replay and not self.is_prefix[i]:
                     info["replay"] = w.export_replay()
                 reset_indices.append(i)
             infos.append(info)
 
-        # Auto-reset done environments in parallel
+        # Auto-reset done environments in parallel (with optional prefix curriculum)
         for i in reset_indices:
-            self._workers[i].send_reset()
+            prefix_actions = prefix_sampler(i) if prefix_sampler is not None else None
+            if prefix_actions is not None and len(prefix_actions) > 0:
+                self._workers[i].send_reset_prefix(prefix_actions, self.substeps)
+                self.is_prefix[i] = True
+            else:
+                self._workers[i].send_reset()
+                self.is_prefix[i] = False
         for i in reset_indices:
             obs_list[i] = self._workers[i].recv_reset()
 
