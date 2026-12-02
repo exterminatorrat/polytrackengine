@@ -12,6 +12,10 @@ const ASSET_DIR = process.env.POLYTRACK_ASSET_DIR || path.resolve("vendor/polytr
 const TRACK_PATH =
   process.argv[2] || path.join(ASSET_DIR, "tracks/official/summer1.track");
 const MAX_FRAMES = Number(process.argv[3] || 60000);
+const WALL_IMPULSE_THRESHOLD =
+  process.argv[4] !== undefined && process.argv[4] !== "none"
+    ? Number(process.argv[4])
+    : null;
 
 // 12 discrete actions covering full PolyTrack driving + brake-tap drifting
 const ACTIONS = [
@@ -124,10 +128,12 @@ function fillObs(state, proj, dtSec, maxImpulse, out) {
   const rox = pos.x + rayOrig[0];
   const roy = pos.y + rayOrig[1];
   const roz = pos.z + rayOrig[2];
+  let minHorizRay = 100.0;
   for (let r = 0; r < RAY_DIRS_LOCAL.length; r++) {
     const ld = RAY_DIRS_LOCAL[r];
     const wd = rotateVecByQuat(ld[0], ld[1], ld[2], quat);
     const dist = raycaster.raycast(rox, roy, roz, wd[0], wd[1], wd[2], 100.0);
+    if (r < 9 && dist < minHorizRay) minHorizRay = dist;
     out[o++] = dist / 100.0;
   }
 
@@ -141,6 +147,8 @@ function fillObs(state, proj, dtSec, maxImpulse, out) {
   out[o++] = (prevAction.up ? 1 : 0) - (prevAction.down ? 1 : 0);
   out[o++] = (prevAction.right ? 1 : 0) - (prevAction.left ? 1 : 0);
   out[o++] = prevAction.up && prevAction.down ? 1 : 0;
+
+  return { minHorizRay, upY: upVec[1] };
 }
 
 function doReset() {
@@ -208,8 +216,22 @@ function doStep(actionId, substeps) {
     reward -= 0.05 * Math.min(maxImpulse, 20.0);
   }
 
+  prevAction = ctrl;
+  const { minHorizRay, upY } = fillObs(state, proj, dtSec, maxImpulse, stepRespF32);
+  prevPos = { ...state.position };
+  prevProgress = proj.progressMeters;
+
   let terminated = false;
   let truncated = false;
+  const nearWallOrFlipped =
+    minHorizRay < 3.0 || proj.distToCenter > 4.5 || upY < 0.3;
+  const wallHit =
+    WALL_IMPULSE_THRESHOLD !== null &&
+    Number.isFinite(WALL_IMPULSE_THRESHOLD) &&
+    WALL_IMPULSE_THRESHOLD > 0 &&
+    state.frames > 200 &&
+    maxImpulse >= WALL_IMPULSE_THRESHOLD &&
+    nearWallOrFlipped;
 
   if (state.hasFinished) {
     terminated = true;
@@ -217,21 +239,19 @@ function doStep(actionId, substeps) {
     const maxSec = MAX_FRAMES / 1000.0;
     reward += 200.0 + Math.max(0.0, (maxSec - finishSec) * 10.0);
   } else if (
+    wallHit ||
     state.frames >= MAX_FRAMES ||
     noProgressFrames >= 4000 ||
     proj.distToCenter > 45.0 ||
     state.position.y < minWorldY
   ) {
     truncated = true;
-    if (state.frames < MAX_FRAMES) {
+    if (wallHit) {
+      reward -= 15.0; // border/wall crash
+    } else if (state.frames < MAX_FRAMES) {
       reward -= 10.0; // stuck or flew off track
     }
   }
-
-  prevAction = ctrl;
-  fillObs(state, proj, dtSec, maxImpulse, stepRespF32);
-  prevPos = { ...state.position };
-  prevProgress = proj.progressMeters;
 
   const metaOff = OBS_DIM * 4;
   stepRespDV.setFloat32(metaOff + 0, reward, true);

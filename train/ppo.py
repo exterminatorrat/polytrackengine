@@ -33,19 +33,29 @@ class PPOConfig:
     gamma: float = 0.995
     gae_lambda: float = 0.95
     clip_coef: float = 0.2
-    ent_coef: float = 0.015
+    ent_coef: float = 0.02
+    ent_coef_end: float = 0.002
     vf_coef: float = 0.5
     max_grad_norm: float = 0.5
     seed: int = 42
     device: str = "cpu"
     resume: str | None = None
     save_every: int = 10
+    wall_impulse_threshold: float | None = 500.0
 
 
 def _resolve_device(device_str: str) -> torch.device:
     if device_str == "auto":
         return torch.device("mps" if torch.backends.mps.is_available() else "cpu")
     return torch.device(device_str)
+
+
+def anneal_ent_coef(ent_start: float, ent_end: float, update: int, num_updates: int) -> float:
+    """Linearly anneal entropy coefficient from ent_start (update 1) to ent_end (last update)."""
+    if num_updates <= 1:
+        return ent_start
+    t = min(1.0, max(0.0, (update - 1) / (num_updates - 1)))
+    return ent_start + (ent_end - ent_start) * t
 
 
 def save_checkpoint(
@@ -77,6 +87,8 @@ def train_ppo(cfg: PPOConfig) -> dict[str, object]:
     np.random.seed(cfg.seed)
     torch.manual_seed(cfg.seed)
     device = _resolve_device(cfg.device)
+    if device.type == "cpu":
+        torch.set_num_threads(2)
 
     run_dir = Path(cfg.run_dir)
     replay_dir = run_dir / "replays"
@@ -111,6 +123,7 @@ def train_ppo(cfg: PPOConfig) -> dict[str, object]:
         substeps=cfg.substeps,
         max_frames=cfg.max_frames,
         capture_finish_replay=True,
+        wall_impulse_threshold=cfg.wall_impulse_threshold,
     )
 
     batch_size = cfg.num_envs * cfg.rollout_steps
@@ -131,12 +144,14 @@ def train_ppo(cfg: PPOConfig) -> dict[str, object]:
 
     ep_returns = np.zeros(cfg.num_envs, dtype=np.float64)
     total_finishes = 0
+    saved_best_progress_m = best_progress_m
     t_start = time.perf_counter()
 
     try:
         for update in range(1, num_updates + 1):
             frac = 1.0 - (update - 1) / max(1, num_updates)
             optimizer.param_groups[0]["lr"] = max(cfg.lr * frac, 1e-5)
+            cur_ent_coef = anneal_ent_coef(cfg.ent_coef, cfg.ent_coef_end, update, num_updates)
 
             recent_ep_returns: list[float] = []
             recent_max_prog: list[float] = []
@@ -247,7 +262,7 @@ def train_ppo(cfg: PPOConfig) -> dict[str, object]:
 
                     v_loss = 0.5 * ((newvalue - b_ret[mb_inds]) ** 2).mean()
                     ent_loss = entropy.mean()
-                    loss = pg_loss - cfg.ent_coef * ent_loss + cfg.vf_coef * v_loss
+                    loss = pg_loss - cur_ent_coef * ent_loss + cfg.vf_coef * v_loss
 
                     optimizer.zero_grad()
                     loss.backward()
@@ -289,6 +304,19 @@ def train_ppo(cfg: PPOConfig) -> dict[str, object]:
                     f"cp={max_cp} | fin={total_finishes} (PB {pb_str}) | ent={last_entropy:.2f}"
                 )
 
+            if best_finish_frames is None and best_progress_m > saved_best_progress_m:
+                saved_best_progress_m = best_progress_m
+                save_checkpoint(
+                    run_dir / "best_model.pt",
+                    model,
+                    optimizer,
+                    obs_rms,
+                    global_step,
+                    best_finish_frames,
+                    best_progress_m,
+                    cfg,
+                )
+
             if update % cfg.save_every == 0 or update == num_updates:
                 save_checkpoint(
                     run_dir / "latest_model.pt",
@@ -326,11 +354,13 @@ def parse_args() -> PPOConfig:
     p.add_argument("--lr", type=float, default=3e-4)
     p.add_argument("--gamma", type=float, default=0.995)
     p.add_argument("--gae-lambda", type=float, default=0.95)
-    p.add_argument("--ent-coef", type=float, default=0.015)
+    p.add_argument("--ent-coef", type=float, default=0.02)
+    p.add_argument("--ent-coef-end", type=float, default=0.002)
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--device", default="cpu", choices=["cpu", "mps", "auto"])
     p.add_argument("--resume", default=None)
     p.add_argument("--save-every", type=int, default=10)
+    p.add_argument("--wall-impulse-threshold", type=float, default=500.0)
     args = p.parse_args()
     return PPOConfig(**vars(args))
 

@@ -53,10 +53,20 @@ def _read_exact(stream, n: int) -> bytes:
 
 
 class _NodeWorkerHandle:
-    def __init__(self, track_path: str | Path, max_frames: int = 60000):
+    def __init__(
+        self,
+        track_path: str | Path,
+        max_frames: int = 60000,
+        wall_impulse_threshold: float | None = 500.0,
+    ):
         node_bin = _find_node()
+        thresh_arg = (
+            str(float(wall_impulse_threshold))
+            if wall_impulse_threshold is not None and wall_impulse_threshold > 0
+            else "none"
+        )
         self.proc = subprocess.Popen(
-            [node_bin, str(_WORKER_SCRIPT), str(track_path), str(max_frames)],
+            [node_bin, str(_WORKER_SCRIPT), str(track_path), str(max_frames), thresh_arg],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -129,16 +139,20 @@ class PolyTrackEnv(gym.Env):
         track_path: str | Path = _DEFAULT_TRACK,
         substeps: int = 50,
         max_frames: int = 60000,
+        wall_impulse_threshold: float | None = 500.0,
     ):
         super().__init__()
         self.track_path = Path(track_path)
         self.substeps = int(substeps)
         self.max_frames = int(max_frames)
+        self.wall_impulse_threshold = wall_impulse_threshold
         self.observation_space = spaces.Box(
             low=-np.inf, high=np.inf, shape=(OBS_DIM,), dtype=np.float32
         )
         self.action_space = spaces.Discrete(NUM_ACTIONS)
-        self._worker = _NodeWorkerHandle(self.track_path, self.max_frames)
+        self._worker = _NodeWorkerHandle(
+            self.track_path, self.max_frames, self.wall_impulse_threshold
+        )
 
     def reset(
         self, *, seed: int | None = None, options: dict[str, Any] | None = None
@@ -176,19 +190,21 @@ class PolyTrackVecEnv:
         substeps: int = 50,
         max_frames: int = 60000,
         capture_finish_replay: bool = True,
+        wall_impulse_threshold: float | None = 500.0,
     ):
         self.num_envs = int(num_envs)
         self.track_path = Path(track_path)
         self.substeps = int(substeps)
         self.max_frames = int(max_frames)
         self.capture_finish_replay = capture_finish_replay
+        self.wall_impulse_threshold = wall_impulse_threshold
 
         self.single_observation_space = spaces.Box(
             low=-np.inf, high=np.inf, shape=(OBS_DIM,), dtype=np.float32
         )
         self.single_action_space = spaces.Discrete(NUM_ACTIONS)
         self._workers = [
-            _NodeWorkerHandle(self.track_path, self.max_frames)
+            _NodeWorkerHandle(self.track_path, self.max_frames, self.wall_impulse_threshold)
             for _ in range(self.num_envs)
         ]
 

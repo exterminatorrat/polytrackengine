@@ -250,10 +250,27 @@ export class TrackCenterline {
         sy = 0,
         sz = 0,
         upArea = 0;
+      let minX = Infinity,
+        minY = Infinity,
+        minZ = Infinity;
+      let maxX = -Infinity,
+        maxY = -Infinity,
+        maxZ = -Infinity;
       for (let i = 0; i + 8 < verts.length; i += 9) {
         const a = applyQuat(verts[i], verts[i + 1], verts[i + 2], q);
         const b = applyQuat(verts[i + 3], verts[i + 4], verts[i + 5], q);
         const c = applyQuat(verts[i + 6], verts[i + 7], verts[i + 8], q);
+        for (const v of [a, b, c]) {
+          const vx = v[0] + ox;
+          const vy = v[1] + oy;
+          const vz = v[2] + oz;
+          if (vx < minX) minX = vx;
+          if (vy < minY) minY = vy;
+          if (vz < minZ) minZ = vz;
+          if (vx > maxX) maxX = vx;
+          if (vy > maxY) maxY = vy;
+          if (vz > maxZ) maxZ = vz;
+        }
         const e1x = b[0] - a[0],
           e1y = b[1] - a[1],
           e1z = b[2] - a[2];
@@ -289,12 +306,26 @@ export class TrackCenterline {
         x: cx,
         y: cy,
         z: cz,
+        minX,
+        maxX,
+        minY,
+        maxY,
+        minZ,
+        maxZ,
         isSpecial,
       });
     }
 
-    // Build adjacency list between nearby drivable parts
+    const bboxDist = (a, b) => {
+      const bx = Math.max(0, a.minX - b.maxX, b.minX - a.maxX);
+      const by = Math.max(0, a.minY - b.maxY, b.minY - a.maxY);
+      const bz = Math.max(0, a.minZ - b.maxZ, b.minZ - a.maxZ);
+      return Math.hypot(bx, by, bz);
+    };
+
+    // Build adjacency list between nearby drivable parts using both AABB proximity and centroid distance
     const adj = Array.from({ length: nodes.length }, () => []);
+    const MAX_BBOX_LINK_DIST = 8.0;
     const MAX_LINK_DIST = 28.0;
     for (let i = 0; i < nodes.length; i++) {
       const a = nodes[i];
@@ -304,20 +335,65 @@ export class TrackCenterline {
           dy = b.y - a.y,
           dz = b.z - a.z;
         const d = Math.hypot(dx, dy, dz);
-        if (d <= MAX_LINK_DIST && Math.abs(dy) <= 18.0) {
-          // Slightly prefer shorter hops so path follows road center rather than cutting across empty air
-          const cost = d * (1 + 0.03 * d);
+        const bd = bboxDist(a, b);
+        if (
+          (bd <= MAX_BBOX_LINK_DIST && Math.abs(dy) <= 20.0) ||
+          (d <= MAX_LINK_DIST && Math.abs(dy) <= 18.0)
+        ) {
+          // Prefer touching road parts and shorter hops so path follows road center
+          const cost = d * (1 + 0.02 * d) + 3.0 * bd;
           adj[i].push([j, cost]);
           adj[j].push([i, cost]);
         }
       }
     }
 
-    const nearestNode = (px, py, pz) => {
+    // Bridge disconnected components (e.g., jumps/ramps) by closest AABB proximity
+    const parent = Int32Array.from({ length: nodes.length }, (_, i) => i);
+    const find = (x) => (parent[x] === x ? x : (parent[x] = find(parent[x])));
+    const unite = (a, b) => {
+      const ra = find(a);
+      const rb = find(b);
+      if (ra !== rb) {
+        parent[ra] = rb;
+        return true;
+      }
+      return false;
+    };
+    for (let i = 0; i < nodes.length; i++) {
+      for (const [j] of adj[i]) unite(i, j);
+    }
+    const bridgeCandidates = [];
+    for (let i = 0; i < nodes.length; i++) {
+      for (let j = i + 1; j < nodes.length; j++) {
+        if (find(i) === find(j)) continue;
+        const bd = bboxDist(nodes[i], nodes[j]);
+        if (bd <= 250.0) {
+          const d = Math.hypot(
+            nodes[j].x - nodes[i].x,
+            nodes[j].y - nodes[i].y,
+            nodes[j].z - nodes[i].z
+          );
+          const score = bd + 0.2 * Math.abs(nodes[j].y - nodes[i].y);
+          bridgeCandidates.push([score, i, j, bd, d]);
+        }
+      }
+    }
+    bridgeCandidates.sort((a, b) => a[0] - b[0]);
+    for (const [, i, j, bd, d] of bridgeCandidates) {
+      if (unite(i, j)) {
+        const cost = 500.0 + 10.0 * bd + d;
+        adj[i].push([j, cost]);
+        adj[j].push([i, cost]);
+      }
+    }
+
+    const nearestNode = (px, py, pz, preferSpecial = false) => {
       let best = 0,
         bestD = Infinity;
       for (let i = 0; i < nodes.length; i++) {
-        const d = Math.hypot(nodes[i].x - px, nodes[i].y - py, nodes[i].z - pz);
+        let d = Math.hypot(nodes[i].x - px, nodes[i].y - py, nodes[i].z - pz);
+        if (preferSpecial && nodes[i].isSpecial) d *= 0.5;
         if (d < bestD) {
           bestD = d;
           best = i;
@@ -326,7 +402,7 @@ export class TrackCenterline {
       return best;
     };
 
-    const dijkstra = (src, dst) => {
+    const dijkstra = (src, dst, inDir = null) => {
       const n = nodes.length;
       const dist = new Float64Array(n).fill(Infinity);
       const prev = new Int32Array(n).fill(-1);
@@ -345,7 +421,16 @@ export class TrackCenterline {
         if (u === -1 || u === dst) break;
         visited[u] = 1;
         for (const [v, w] of adj[u]) {
-          const nd = dist[u] + w;
+          let edgeCost = w;
+          if (u === src && inDir != null) {
+            const vx = nodes[v].x - nodes[src].x;
+            const vy = nodes[v].y - nodes[src].y;
+            const vz = nodes[v].z - nodes[src].z;
+            const vm = Math.hypot(vx, vy, vz) || 1;
+            const dot = (vx * inDir[0] + vy * inDir[1] + vz * inDir[2]) / vm;
+            if (dot < 0.1) edgeCost += 10000.0;
+          }
+          const nd = dist[u] + edgeCost;
           if (nd < dist[v]) {
             dist[v] = nd;
             prev[v] = u;
@@ -353,6 +438,7 @@ export class TrackCenterline {
         }
       }
 
+      const connected = src === dst || prev[dst] !== -1;
       const path = [];
       let cur = dst;
       while (cur !== -1) {
@@ -360,13 +446,16 @@ export class TrackCenterline {
         cur = prev[cur];
       }
       path.reverse();
-      if (path.length === 0 || prev[dst] === -1) {
-        return [
-          [nodes[src].x, nodes[src].y, nodes[src].z],
-          [nodes[dst].x, nodes[dst].y, nodes[dst].z],
-        ];
+      if (path.length === 0 || !connected) {
+        return {
+          connected: false,
+          path: [
+            [nodes[src].x, nodes[src].y, nodes[src].z],
+            [nodes[dst].x, nodes[dst].y, nodes[dst].z],
+          ],
+        };
       }
-      return path;
+      return { connected: true, path };
     };
 
     // Waypoint anchors: Start -> CP0 -> CP1 -> ... -> Finish
@@ -375,20 +464,37 @@ export class TrackCenterline {
         track.startTransform.position.x,
         track.startTransform.position.y,
         track.startTransform.position.z,
+        false,
       ],
-      ...track.checkpoints.map((c) => [c.x, c.y, c.z]),
+      ...track.checkpoints.map((c) => [c.x, c.y, c.z, true]),
       ...(track.finishes.length > 0
-        ? [[track.finishes[0].x, track.finishes[0].y, track.finishes[0].z]]
+        ? [[track.finishes[0].x, track.finishes[0].y, track.finishes[0].z, true]]
         : []),
     ];
 
     const rawPoints = [];
+    this.segmentStats = [];
+    let prevDir = forwardVectorFromQuat(track.startTransform.quaternion);
     for (let s = 0; s < anchors.length - 1; s++) {
       const src = nearestNode(...anchors[s]);
       const dst = nearestNode(...anchors[s + 1]);
-      const seg = dijkstra(src, dst);
+      const { connected, path: seg } = dijkstra(src, dst, prevDir);
+      if (seg.length >= 2) {
+        const a = seg[seg.length - 2];
+        const b = seg[seg.length - 1];
+        const dx = b[0] - a[0],
+          dy = b[1] - a[1],
+          dz = b[2] - a[2];
+        const m = Math.hypot(dx, dy, dz) || 1;
+        prevDir = [dx / m, dy / m, dz / m];
+      }
+      this.segmentStats.push({
+        segment: s,
+        connected,
+        nodeCount: seg.length,
+      });
       if (s === 0) {
-        rawPoints.push(anchors[0], ...seg);
+        rawPoints.push(anchors[0].slice(0, 3), ...seg);
       } else {
         rawPoints.push(...seg.slice(1));
       }
