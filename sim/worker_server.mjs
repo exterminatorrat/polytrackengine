@@ -98,6 +98,7 @@ const raycaster = new TrackRaycaster(track, sim.partMetaById);
 const centerline = new TrackCenterline(track, sim.partMetaById);
 centerline.precomputeRoadWidths(raycaster);
 const minWorldY = track.bounds.min.y * 5 - 30;
+const offTrackFloorY = track.bounds.min.y * 5 + 0.22;
 const checkpointProgressMeters = [];
 {
   let cpStartIdx = 0;
@@ -131,6 +132,9 @@ let prevProgress = 0;
 let maxProgress = 0;
 let prevCheckpoint = 0;
 let noProgressFrames = 0;
+let totalOffTrackFloorFrames = 0;
+let lastNonZeroSteer = 0;
+let lastNonZeroSteerFrame = -1000;
 let isPrefixEpisode = false;
 
 const obsBuf = new Float32Array(OBS_DIM);
@@ -242,6 +246,9 @@ function doReset() {
   maxProgress = 0;
   prevCheckpoint = 0;
   noProgressFrames = 0;
+  totalOffTrackFloorFrames = 0;
+  lastNonZeroSteer = 0;
+  lastNonZeroSteerFrame = -1000;
   isPrefixEpisode = false;
 
   // Step 1 idle frame so we get valid initial physics state (wheel contacts, etc.)
@@ -269,6 +276,9 @@ function doResetPrefix(substeps, actionIds) {
   maxProgress = 0;
   prevCheckpoint = 0;
   noProgressFrames = 0;
+  totalOffTrackFloorFrames = 0;
+  lastNonZeroSteer = 0;
+  lastNonZeroSteerFrame = -1000;
   isPrefixEpisode = true;
 
   let state = sim.step(carId, ACTIONS[0], 1);
@@ -359,8 +369,13 @@ function doStep(actionId, substeps) {
   reward += 0.5 * deltaMaxProgress;
   reward += 25.0 * cpDelta;
   reward -= TIME_PENALTY * dtSec; // time penalty incentivizes faster lines
+  let groundedWheels = 0;
+  for (let w = 0; w < 4; w++) {
+    if (state.wheelContact[w] != null) groundedWheels++;
+  }
   if (SPEED_BONUS > 0.0 && deltaProgress > 0.0) {
     reward += SPEED_BONUS * (state.speedKmh / 100.0) * dtSec;
+    reward += 0.4 * (groundedWheels / 4.0) * (state.speedKmh / 100.0) * dtSec;
   }
   const wallKillEnabled =
     WALL_IMPULSE_THRESHOLD !== null &&
@@ -373,6 +388,8 @@ function doStep(actionId, substeps) {
 
   const prevSteer = (prevAction.right ? 1 : 0) - (prevAction.left ? 1 : 0);
   const curSteer = (ctrl.right ? 1 : 0) - (ctrl.left ? 1 : 0);
+  const prevDown = !!prevAction.down;
+  const curDown = !!ctrl.down;
   prevAction = ctrl;
   const { minHorizRay, upY, headingAlign, pos, quat, upVec } = fillObs(
     state,
@@ -381,17 +398,36 @@ function doStep(actionId, substeps) {
     maxImpulse,
     stepRespF32
   );
-  if (
-    SPEED_BONUS > 0.0 &&
-    (!ctrl.up || ctrl.down) &&
-    state.speedKmh < 160.0 &&
-    headingAlign > 0.88 &&
-    minHorizRay > 2.5
-  ) {
-    // Penalize lifting off throttle or braking on open straights / launch
-    reward -= 1.5 * dtSec;
+  const rapidSteerReversal =
+    curSteer !== 0 &&
+    lastNonZeroSteer !== 0 &&
+    curSteer !== lastNonZeroSteer &&
+    state.frames - lastNonZeroSteerFrame <= 200;
+  if (curSteer !== 0) {
+    lastNonZeroSteer = curSteer;
+    lastNonZeroSteerFrame = state.frames;
   }
-  if ((prevSteer * curSteer < 0) || (headingAlign > 0.96 && curSteer !== prevSteer)) {
+  if (SPEED_BONUS > 0.0 && state.speedKmh > 40.0) {
+    if (!ctrl.up) {
+      // WR discipline: keep W pinned (use W+S+A/D to drift instead of coasting or S-only braking)
+      reward -= 12.0 * dtSec;
+    }
+    if (ctrl.down) {
+      if (groundedWheels === 0) {
+        reward -= 6.0 * dtSec; // unnecessary braking while airborne
+      } else if (headingAlign > 0.92 && minHorizRay > 3.0) {
+        reward -= 10.0 * dtSec; // unnecessary braking on open straights
+      }
+    }
+    if (curDown !== prevDown) {
+      reward -= 0.35; // prefer one clean singular drift or pure grip over chattering S
+    }
+    if (rapidSteerReversal) {
+      reward -= 0.6; // anti-snaking penalty for A<->D flips within 200ms
+    } else if (headingAlign > 0.96 && curSteer !== prevSteer) {
+      reward -= 0.08; // smooth straight-line steering
+    }
+  } else if ((prevSteer * curSteer < 0) || (headingAlign > 0.96 && curSteer !== prevSteer)) {
     reward -= 0.015;
   }
   prevPos = { ...state.position };
@@ -412,6 +448,11 @@ function doStep(actionId, substeps) {
     (impulseExceeded && hasLowWallNear(pos, quat, upVec, 2.2));
   const wallHit = impulseExceeded && nearWallOrFlipped;
 
+  if (state.position.y < offTrackFloorY) {
+    totalOffTrackFloorFrames += actualTicks;
+    reward -= 250.0 * dtSec;
+  }
+
   const missedCheckpoint =
     state.nextCheckpointIndex < checkpointProgressMeters.length &&
     proj.progressMeters > checkpointProgressMeters[state.nextCheckpointIndex] + 45.0;
@@ -421,6 +462,9 @@ function doStep(actionId, substeps) {
     const finishSec = (state.finishFrames ?? state.frames) / 1000.0;
     const maxSec = MAX_FRAMES / 1000.0;
     reward += 200.0 + Math.max(0.0, (maxSec - finishSec) * FINISH_TIME_BONUS);
+    if (totalOffTrackFloorFrames < 100) {
+      reward += 1500.0; // clean on-track finish bonus (never landed on green ground plane)
+    }
   } else if (
     missedCheckpoint ||
     wallHit ||
@@ -457,6 +501,84 @@ function doStep(actionId, substeps) {
   process.stdout.write(stepRespBuf);
 }
 
+function doResetToggles(toggles, untilFrame) {
+  sim.resetCar(carId);
+  recorder = new ReplayRecorder();
+  prevAction = ACTIONS[0];
+  prevPos = { ...track.startTransform.position };
+  prevQuat = { ...track.startTransform.quaternion };
+  centerlineIdx = 0;
+  prevProgress = 0;
+  maxProgress = 0;
+  prevCheckpoint = 0;
+  noProgressFrames = 0;
+  totalOffTrackFloorFrames = 0;
+  lastNonZeroSteer = 0;
+  lastNonZeroSteerFrame = -1000;
+  isPrefixEpisode = true;
+
+  const target = Math.max(1, Math.min(untilFrame, MAX_FRAMES));
+  let state = null;
+  let proj = null;
+  let lastMaxImpulse = 0;
+  let lastDtSec = 0.001;
+  let f = 0;
+
+  while (f < target) {
+    const ctrl = ReplayRecorder.getControlsAtFrame(toggles, f);
+    let run = 1;
+    while (f + run < target) {
+      const next = ReplayRecorder.getControlsAtFrame(toggles, f + run);
+      if (
+        next.up !== ctrl.up ||
+        next.right !== ctrl.right ||
+        next.down !== ctrl.down ||
+        next.left !== ctrl.left ||
+        next.reset !== ctrl.reset
+      ) {
+        break;
+      }
+      run++;
+    }
+    prevPos = state ? { ...state.position } : { ...track.startTransform.position };
+    prevQuat = state ? { ...state.quaternion } : { ...track.startTransform.quaternion };
+    state = sim.step(carId, ctrl, run, MAX_FRAMES);
+    const actualTicks = state.actualTicks;
+    lastMaxImpulse = state.maxImpulse;
+    lastDtSec = actualTicks / 1000.0;
+    for (let s = 0; s < actualTicks; s++) {
+      recorder.recordFrame(ctrl);
+    }
+    f += actualTicks;
+
+    proj = centerline.project(
+      state.position.x,
+      state.position.y,
+      state.position.z,
+      centerlineIdx
+    );
+    centerlineIdx = proj.index;
+    if (proj.progressMeters > maxProgress + 0.5) {
+      maxProgress = proj.progressMeters;
+      noProgressFrames = 0;
+    } else {
+      noProgressFrames += actualTicks;
+    }
+    if (state.position.y < offTrackFloorY) {
+      totalOffTrackFloorFrames += actualTicks;
+    }
+    prevCheckpoint = state.nextCheckpointIndex;
+    prevAction = ctrl;
+    prevProgress = proj.progressMeters;
+    if (state.hasFinished || state.frames >= MAX_FRAMES) break;
+  }
+
+  fillObs(state, proj, lastDtSec, lastMaxImpulse, resetRespF32);
+  prevPos = { ...state.position };
+  prevQuat = { ...state.quaternion };
+  process.stdout.write(resetRespBuf);
+}
+
 function doExportReplay() {
   const str = recorder.serialize();
   const payload = Buffer.from(str, "utf8");
@@ -481,6 +603,18 @@ process.stdin.on("data", (chunk) => {
       const actions = pending.subarray(6, needed);
       pending = pending.subarray(needed);
       doResetPrefix(substeps || 50, actions);
+      continue;
+    }
+
+    if (cmd === 6) {
+      if (pending.length < 8) break;
+      const jsonLen = pending.readUInt32LE(4);
+      const needed = 8 + jsonLen;
+      if (pending.length < needed) break;
+      const payloadStr = pending.subarray(8, needed).toString("utf8");
+      pending = pending.subarray(needed);
+      const parsed = JSON.parse(payloadStr);
+      doResetToggles(parsed.toggles, Number(parsed.untilFrame || 1));
       continue;
     }
 
