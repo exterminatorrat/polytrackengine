@@ -34,6 +34,7 @@ def evaluate_checkpoint(
         track_path=resolved_track,
         substeps=resolved_substeps,
         max_frames=resolved_max_frames,
+        wall_impulse_threshold=None,
     )
     try:
         raw_obs, _ = env.reset()
