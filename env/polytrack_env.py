@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import struct
@@ -20,6 +21,7 @@ _CMD_STEP = 2
 _CMD_EXPORT_REPLAY = 3
 _CMD_CLOSE = 4
 _CMD_RESET_PREFIX = 5
+_CMD_RESET_TOGGLES = 6
 
 _RESET_BYTES = OBS_DIM * 4
 _STEP_META_FMT = "<fiifffiI"  # reward, frames, finishFrames, speed, progress, maxProgress, cp, flags
@@ -98,6 +100,13 @@ class _NodeWorkerHandle:
         act_bytes = bytes(int(a) & 0xFF for a in actions)
         header = struct.pack("<BBHH", _CMD_RESET_PREFIX, 0, len(act_bytes), int(substeps))
         self.proc.stdin.write(header + act_bytes)
+        self.proc.stdin.flush()
+
+    def send_reset_toggles(self, toggles: dict[str, list[int]], until_frame: int) -> None:
+        assert self.proc.stdin is not None
+        payload = json.dumps({"toggles": toggles, "untilFrame": int(until_frame)}).encode("utf-8")
+        header = struct.pack("<BBHI", _CMD_RESET_TOGGLES, 0, 0, len(payload))
+        self.proc.stdin.write(header + payload)
         self.proc.stdin.flush()
 
     def recv_reset(self) -> np.ndarray:
@@ -200,6 +209,13 @@ class PolyTrackEnv(gym.Env):
         self, actions: Sequence[int] | np.ndarray
     ) -> tuple[np.ndarray, dict[str, Any]]:
         self._worker.send_reset_prefix(actions, self.substeps)
+        obs = self._worker.recv_reset()
+        return obs, {"is_prefix": True}
+
+    def reset_with_toggles(
+        self, toggles: dict[str, list[int]], until_frame: int
+    ) -> tuple[np.ndarray, dict[str, Any]]:
+        self._worker.send_reset_toggles(toggles, until_frame)
         obs = self._worker.recv_reset()
         return obs, {"is_prefix": True}
 

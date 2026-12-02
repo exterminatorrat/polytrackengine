@@ -124,7 +124,7 @@ function controlsEqual(a, b) {
   );
 }
 
-function simulateReplay(sim, track, replayString, sampleInterval = 16) {
+function simulateReplay(sim, track, replayString, centerline = null, sampleInterval = 16) {
   const toggles = ReplayRecorder.deserialize(replayString);
   let lastToggleFrame = 0;
   for (const arr of Object.values(toggles)) {
@@ -142,6 +142,16 @@ function simulateReplay(sim, track, replayString, sampleInterval = 16) {
   let maxCp = 0;
   let finished = false;
   let finishFrames = null;
+  let clIdx = 0;
+  let maxProg = 0;
+
+  function projectProg(pos) {
+    if (!centerline) return 0;
+    const p = centerline.project(pos.x, pos.y, pos.z, clIdx);
+    clIdx = p.index;
+    if (p.progressMeters > maxProg) maxProg = p.progressMeters;
+    return round2(maxProg);
+  }
 
   try {
     // Capture frame 0
@@ -163,6 +173,7 @@ function simulateReplay(sim, track, replayString, sampleInterval = 16) {
       wheelSkid: s0.wheelSkidInfo.map((v) => round3(v)),
       controls: c0,
       cp: s0.nextCheckpointIndex,
+      prog: projectProg(s0.position),
       hasFinished: s0.hasFinished,
       finishFrames: s0.finishFrames,
     });
@@ -210,6 +221,7 @@ function simulateReplay(sim, track, replayString, sampleInterval = 16) {
           wheelSkid: state.wheelSkidInfo.map((v) => round3(v)),
           controls: lastCtrl || { up: false, right: false, down: false, left: false, reset: false },
           cp: state.nextCheckpointIndex,
+          prog: projectProg(state.position),
           hasFinished: state.hasFinished,
           finishFrames: state.finishFrames,
         });
@@ -392,88 +404,144 @@ function buildViewerHtml() {
 <title>PolyTrackEngine 3D Replay Viewer</title>
 <style>
   :root {
-    --bg: #0b1120;
-    --panel: rgba(15, 23, 42, 0.84);
-    --border: rgba(148, 163, 184, 0.24);
-    --text: #f1f5f9;
+    --bg: #070b14;
+    --panel: rgba(11, 17, 30, 0.80);
+    --panel-soft: rgba(255, 255, 255, 0.045);
+    --border: rgba(148, 163, 184, 0.18);
+    --text: #f8fafc;
     --muted: #94a3b8;
     --accent: #3b82f6;
     --good: #10b981;
     --warn: #f59e0b;
-    --danger: #ef4444;
+    --danger: #f43f5e;
   }
   * { box-sizing: border-box; }
   html, body {
     margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
     background: var(--bg); color: var(--text);
-    font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased;
   }
   #gl { width: 100%; height: 100%; display: block; cursor: grab; }
   #gl:active { cursor: grabbing; }
   .hud-card {
     position: fixed; z-index: 10; background: var(--panel);
-    border: 1px solid var(--border); border-radius: 12px;
-    backdrop-filter: blur(10px); box-shadow: 0 12px 32px rgba(0,0,0,0.4);
+    border: 1px solid var(--border); border-radius: 14px;
+    backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.45);
   }
   #top-bar {
-    top: 14px; left: 14px; padding: 10px 14px;
-    display: flex; align-items: center; gap: 12px; flex-wrap: wrap; max-width: calc(100vw - 28px);
+    top: 14px; left: 14px; padding: 8px 12px;
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap; max-width: calc(100vw - 28px);
+  }
+  .brand {
+    display: flex; align-items: center; gap: 8px; padding-right: 10px;
+    border-right: 1px solid var(--border);
   }
   .badge {
-    background: var(--accent); color: #fff; font-weight: 700; font-size: 10px;
-    letter-spacing: 0.06em; padding: 3px 7px; border-radius: 6px;
+    background: linear-gradient(135deg, #2563eb, #06b6d4); color: #fff;
+    font-weight: 800; font-size: 10px; letter-spacing: 0.08em;
+    padding: 4px 8px; border-radius: 7px; text-transform: uppercase;
   }
-  .title { font-weight: 700; font-size: 13px; }
-  .sub { color: var(--muted); font-size: 12px; }
+  .title { font-weight: 700; font-size: 13px; line-height: 1.2; }
+  .sub { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
   button, select {
-    background: rgba(255,255,255,0.08); color: var(--text);
-    border: 1px solid var(--border); border-radius: 7px;
-    padding: 5px 10px; font-size: 12px; font-weight: 600; cursor: pointer;
-    transition: background 0.12s, border-color 0.12s;
+    background: var(--panel-soft); color: var(--text);
+    border: 1px solid var(--border); border-radius: 8px;
+    padding: 5px 10px; font-size: 11.5px; font-weight: 600; cursor: pointer;
+    transition: background 0.14s, border-color 0.14s, transform 0.08s;
   }
-  select option { background: #0f172a; color: var(--text); }
-  button:hover, select:hover { background: rgba(255,255,255,0.16); }
-  button.active { background: rgba(59,130,246,0.35); border-color: var(--accent); }
-  .picker-group { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--muted); }
-  .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
-  .dot.primary { background: #ef4444; }
-  .dot.ghost { background: #22d3ee; }
+  select { max-width: 195px; text-overflow: ellipsis; }
+  select option { background: #0b1120; color: var(--text); }
+  button:hover, select:hover { background: rgba(255,255,255,0.12); border-color: rgba(148,163,184,0.35); }
+  button:active { transform: scale(0.97); }
+  button.active { background: rgba(59,130,246,0.28); border-color: rgba(96,165,250,0.75); color: #fff; }
+  button.good-pill.active { background: rgba(16,185,129,0.22); border-color: rgba(16,185,129,0.65); color: #6ee7b7; }
+  .picker-group { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--muted); font-weight: 600; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
+  .dot.primary { background: #ef4444; box-shadow: 0 0 8px rgba(239,68,68,0.7); }
+  .dot.ghost { background: #22d3ee; box-shadow: 0 0 8px rgba(34,211,238,0.7); }
+
   #telemetry {
-    top: 76px; right: 14px; padding: 12px 14px; width: 230px;
-    display: flex; flex-direction: column; gap: 10px;
+    top: 72px; right: 14px; padding: 14px; width: 256px;
+    display: flex; flex-direction: column; gap: 12px;
   }
+  .hero-timer {
+    display: flex; flex-direction: column; align-items: flex-end; gap: 4px;
+    padding-bottom: 10px; border-bottom: 1px solid var(--border);
+  }
+  .timer-top { width: 100%; display: flex; justify-content: space-between; align-items: baseline; }
+  .timer-big {
+    font-size: 28px; font-weight: 800; letter-spacing: -0.02em;
+    font-variant-numeric: tabular-nums; line-height: 1;
+  }
+  .gap-pill {
+    font-size: 12px; font-weight: 800; font-variant-numeric: tabular-nums;
+    padding: 3px 8px; border-radius: 999px;
+    background: rgba(16,185,129,0.14); border: 1px solid rgba(16,185,129,0.35); color: var(--good);
+  }
+  .gap-pill.behind {
+    background: rgba(244,63,94,0.14); border-color: rgba(244,63,94,0.38); color: var(--danger);
+  }
+  .speed-block { display: flex; flex-direction: column; gap: 5px; }
   .stat-row { display: flex; justify-content: space-between; align-items: baseline; }
-  .stat-label { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }
-  .stat-val { font-size: 20px; font-weight: 800; font-variant-numeric: tabular-nums; }
-  .stat-val.sm { font-size: 14px; font-weight: 700; }
-  .keys {
-    display: grid; grid-template-columns: repeat(3, 30px); gap: 4px; justify-content: center;
-    margin-top: 2px;
+  .stat-label { font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.07em; font-weight: 700; }
+  .stat-val { font-size: 18px; font-weight: 800; font-variant-numeric: tabular-nums; }
+  .speed-bar { height: 5px; border-radius: 999px; background: rgba(255,255,255,0.08); overflow: hidden; }
+  .speed-fill { height: 100%; width: 0%; border-radius: 999px; background: linear-gradient(90deg, #3b82f6, #06b6d4, #10b981); transition: width 0.04s linear; }
+
+  .splits-box {
+    display: flex; flex-direction: column; gap: 4px;
+    padding-top: 8px; border-top: 1px solid var(--border);
   }
+  .split-row {
+    display: grid; grid-template-columns: 44px 1fr auto; align-items: center; gap: 6px;
+    padding: 4px 6px; border-radius: 7px; font-size: 11px; font-variant-numeric: tabular-nums;
+    background: rgba(255,255,255,0.03); cursor: pointer; transition: background 0.12s;
+  }
+  .split-row:hover { background: rgba(255,255,255,0.09); }
+  .split-name { color: var(--muted); font-weight: 700; font-size: 10px; }
+  .split-time { font-weight: 700; color: var(--text); }
+  .split-delta { font-weight: 700; font-size: 10.5px; }
+
+  .input-wheels-row {
+    display: grid; grid-template-columns: auto 1fr; gap: 10px; align-items: center;
+    padding-top: 8px; border-top: 1px solid var(--border);
+  }
+  .keys { display: grid; grid-template-columns: repeat(3, 26px); gap: 3px; }
   .key {
-    height: 26px; display: flex; align-items: center; justify-content: center;
-    border-radius: 6px; font-size: 11px; font-weight: 700;
-    background: rgba(255,255,255,0.06); border: 1px solid var(--border); color: var(--muted);
+    height: 24px; display: flex; align-items: center; justify-content: center;
+    border-radius: 6px; font-size: 10.5px; font-weight: 700;
+    background: rgba(255,255,255,0.05); border: 1px solid var(--border); color: var(--muted);
   }
-  .key.on { background: var(--accent); color: #fff; border-color: #60a5fa; }
-  .key.reset.on { background: var(--danger); border-color: #f87171; }
-  .wheels { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  .key.on { background: var(--accent); color: #fff; border-color: #60a5fa; box-shadow: 0 0 10px rgba(59,130,246,0.45); }
+  .key.reset.on { background: var(--danger); border-color: #fb7185; }
+  .wheels { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
   .wheel {
-    background: rgba(255,255,255,0.04); border: 1px solid var(--border);
-    border-radius: 6px; padding: 4px 6px; font-size: 10px;
+    background: rgba(255,255,255,0.035); border: 1px solid var(--border);
+    border-radius: 6px; padding: 3px 5px; font-size: 9.5px; color: var(--muted);
   }
-  .wheel-bar { height: 4px; border-radius: 2px; background: rgba(255,255,255,0.1); margin-top: 3px; overflow: hidden; }
+  .wheel-bar { height: 3px; border-radius: 2px; background: rgba(255,255,255,0.1); margin-top: 3px; overflow: hidden; }
   .wheel-fill { height: 100%; width: 0%; background: var(--good); transition: width 0.05s; }
+
   #controls-bar {
     bottom: 14px; left: 50%; transform: translateX(-50%);
-    width: min(860px, calc(100vw - 28px)); padding: 10px 14px;
+    width: min(880px, calc(100vw - 28px)); padding: 10px 14px;
     display: flex; flex-direction: column; gap: 8px;
   }
-  .ctrl-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-  #scrubber { flex: 1; accent-color: var(--accent); cursor: pointer; }
+  .scrubber-wrap { position: relative; display: flex; align-items: center; width: 100%; height: 22px; }
+  #scrubber { width: 100%; accent-color: var(--accent); cursor: pointer; margin: 0; position: relative; z-index: 2; }
+  #cp-markers { position: absolute; left: 6px; right: 6px; top: 0; bottom: 0; pointer-events: none; z-index: 1; }
+  .cp-tick {
+    position: absolute; top: 2px; bottom: 2px; width: 2px; border-radius: 2px;
+    background: rgba(250, 204, 21, 0.85); transform: translateX(-50%);
+  }
+  .ctrl-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: space-between; }
+  .ctrl-group { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .hint { font-size: 10.5px; color: var(--muted); opacity: 0.8; }
   #loading {
     position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
-    background: var(--bg); z-index: 100; font-size: 15px; font-weight: 600;
+    background: var(--bg); z-index: 100; font-size: 14px; font-weight: 600; color: var(--muted);
   }
 </style>
 </head>
@@ -482,64 +550,77 @@ function buildViewerHtml() {
 <canvas id="gl"></canvas>
 
 <div id="top-bar" class="hud-card">
-  <span class="badge">POLYTRACK ENGINE</span>
-  <div>
-    <div class="title" id="hdr-title">Replay Viewer</div>
-    <div class="sub" id="hdr-sub">—</div>
+  <div class="brand">
+    <span class="badge">PolyTrack</span>
+    <div>
+      <div class="title" id="hdr-title">Replay Viewer</div>
+      <div class="sub" id="hdr-sub">—</div>
+    </div>
   </div>
   <label class="picker-group">
-    <span class="dot primary"></span>Primary
-    <select id="primary-select"></select>
+    <span class="dot primary"></span>
+    <select id="primary-select" title="Primary Replay"></select>
   </label>
   <label class="picker-group">
-    <span class="dot ghost"></span>Ghost
-    <select id="ghost-select"><option value="none">(None)</option></select>
+    <span class="dot ghost"></span>
+    <select id="ghost-select" title="Ghost Replay"><option value="none">(No Ghost)</option></select>
   </label>
   <button id="refresh-btn" title="Refresh replay list">↻</button>
-  <button id="auto-pb-btn" class="active" title="Automatically load and play new PB replays as soon as they appear">Auto-PB: ON</button>
-  <button id="cam-btn" title="Shortcut: C">Cam: Follow</button>
-  <button id="copy-btn">Copy Replay String</button>
+  <button id="auto-pb-btn" class="good-pill active" title="Auto-load new PB replays">Auto-PB</button>
+  <button id="cam-btn" title="Toggle Follow / Orbit camera (C)">Follow</button>
+  <button id="copy-btn" title="Copy replay string to clipboard">Copy</button>
 </div>
 
 <div id="telemetry" class="hud-card">
-  <div class="stat-row">
-    <span class="stat-label">Time</span>
-    <span class="stat-val" id="t-time">00.000s</span>
+  <div class="hero-timer">
+    <div class="timer-top">
+      <span class="stat-label" id="t-cp">CP 0/0</span>
+      <span class="gap-pill" id="t-ghost" style="display:none">-0.000s</span>
+    </div>
+    <div class="timer-big" id="t-time">00.000s</div>
   </div>
-  <div class="stat-row">
-    <span class="stat-label">Speed</span>
-    <span class="stat-val" id="t-speed">0 km/h</span>
+  <div class="speed-block">
+    <div class="stat-row">
+      <span class="stat-label">Speed</span>
+      <span class="stat-val" id="t-speed">0 km/h</span>
+    </div>
+    <div class="speed-bar"><div class="speed-fill" id="speed-fill"></div></div>
   </div>
-  <div class="stat-row">
-    <span class="stat-label">Checkpoints</span>
-    <span class="stat-val sm" id="t-cp">0 / 0</span>
-  </div>
-  <div class="stat-row" id="ghost-row" style="display:none">
-    <span class="stat-label">Ghost Gap</span>
-    <span class="stat-val sm" id="t-ghost">—</span>
-  </div>
-  <div class="keys">
-    <div></div><div class="key" id="k-up">W</div><div class="key reset" id="k-reset">R</div>
-    <div class="key" id="k-left">A</div><div class="key" id="k-down">S</div><div class="key" id="k-right">D</div>
-  </div>
-  <div class="wheels">
-    <div class="wheel">FL <span id="w0-txt"></span><div class="wheel-bar"><div class="wheel-fill" id="w0-bar"></div></div></div>
-    <div class="wheel">FR <span id="w1-txt"></span><div class="wheel-bar"><div class="wheel-fill" id="w1-bar"></div></div></div>
-    <div class="wheel">RL <span id="w2-txt"></span><div class="wheel-bar"><div class="wheel-fill" id="w2-bar"></div></div></div>
-    <div class="wheel">RR <span id="w3-txt"></span><div class="wheel-bar"><div class="wheel-fill" id="w3-bar"></div></div></div>
+  <div class="splits-box" id="splits-box"></div>
+  <div class="input-wheels-row">
+    <div class="keys">
+      <div></div><div class="key" id="k-up">W</div><div class="key reset" id="k-reset">R</div>
+      <div class="key" id="k-left">A</div><div class="key" id="k-down">S</div><div class="key" id="k-right">D</div>
+    </div>
+    <div class="wheels">
+      <div class="wheel">FL <span id="w0-txt"></span><div class="wheel-bar"><div class="wheel-fill" id="w0-bar"></div></div></div>
+      <div class="wheel">FR <span id="w1-txt"></span><div class="wheel-bar"><div class="wheel-fill" id="w1-bar"></div></div></div>
+      <div class="wheel">RL <span id="w2-txt"></span><div class="wheel-bar"><div class="wheel-fill" id="w2-bar"></div></div></div>
+      <div class="wheel">RR <span id="w3-txt"></span><div class="wheel-bar"><div class="wheel-fill" id="w3-bar"></div></div></div>
+    </div>
   </div>
 </div>
 
 <div id="controls-bar" class="hud-card">
-  <div class="ctrl-row">
-    <button id="play-btn">Pause</button>
-    <button id="restart-btn">Restart</button>
-    <button class="spd-btn" data-spd="0.25">0.25x</button>
-    <button class="spd-btn" data-spd="0.5">0.5x</button>
-    <button class="spd-btn active" data-spd="1">1x</button>
-    <button class="spd-btn" data-spd="2">2x</button>
+  <div class="scrubber-wrap">
+    <div id="cp-markers"></div>
     <input id="scrubber" type="range" min="0" max="100" value="0" step="1" />
-    <span class="sub" id="t-frame">0 / 0 ms</span>
+  </div>
+  <div class="ctrl-row">
+    <div class="ctrl-group">
+      <button id="play-btn">Pause</button>
+      <button id="restart-btn" title="Restart (R)">↺</button>
+      <button id="step-back-btn" title="Back 50ms (←)">−50ms</button>
+      <button id="step-fwd-btn" title="Forward 50ms (→)">+50ms</button>
+      <button class="spd-btn" data-spd="0.25">0.25×</button>
+      <button class="spd-btn" data-spd="0.5">0.5×</button>
+      <button class="spd-btn active" data-spd="1">1×</button>
+      <button class="spd-btn" data-spd="2">2×</button>
+    </div>
+    <div class="ctrl-group">
+      <span class="sub" id="t-frame">0 / 0 ms</span>
+      <span class="hint">Space · C Cam · R Reset · ←/→ Step</span>
+    </div>
   </div>
 </div>
 
@@ -800,6 +881,27 @@ function buildViewerHtml() {
     let speed = 1;
     let currentMs = 0;
 
+    function extractSplits(sampleArr) {
+      if (!sampleArr || sampleArr.length === 0) return [];
+      const out = [];
+      let prevCp = 0;
+      for (const sm of sampleArr) {
+        if (sm.cp > prevCp) {
+          out.push({ label: "CP" + prevCp, frames: sm.frames, speedKmh: sm.speedKmh });
+          prevCp = sm.cp;
+        }
+        if (sm.hasFinished) {
+          out.push({
+            label: "FIN",
+            frames: sm.finishFrames != null ? sm.finishFrames : sm.frames,
+            speedKmh: sm.speedKmh,
+          });
+          break;
+        }
+      }
+      return out;
+    }
+
     function applyDataState(nextData) {
       data = nextData;
       frames = data.frames;
@@ -814,10 +916,53 @@ function buildViewerHtml() {
 
       const sum = data.summary;
       const finText = sum.finished ? (sum.finishFrames / 1000).toFixed(3) + "s" : "DNF (" + (sum.totalFrames / 1000).toFixed(2) + "s)";
-      document.getElementById("hdr-title").textContent = data.replayName + " — " + data.trackName;
+      document.getElementById("hdr-title").textContent = data.replayName + " · " + data.trackName;
       document.getElementById("hdr-sub").textContent =
-        "Finish: " + finText + " · Max: " + sum.maxSpeedKmh.toFixed(1) + " km/h · CP " + sum.maxCp + "/" + data.numCheckpoints;
-      document.getElementById("ghost-row").style.display = (ghostFrames && ghostFrames.length > 0) ? "flex" : "none";
+        finText + " · Max " + sum.maxSpeedKmh.toFixed(0) + " km/h · CP " + sum.maxCp + "/" + data.numCheckpoints;
+      const ghostEl = document.getElementById("t-ghost");
+      if (ghostEl) ghostEl.style.display = (ghostFrames && ghostFrames.length > 0) ? "inline-block" : "none";
+
+      // Render clickable checkpoint splits table + scrubber ticks
+      const pSplits = extractSplits(frames);
+      const gSplits = extractSplits(ghostFrames);
+      const gMap = new Map(gSplits.map((x) => [x.label, x]));
+      const splitsBox = document.getElementById("splits-box");
+      const markers = document.getElementById("cp-markers");
+      if (splitsBox) {
+        splitsBox.innerHTML = "";
+        for (const sp of pSplits) {
+          const row = document.createElement("div");
+          row.className = "split-row";
+          row.title = "Click to jump to " + sp.label;
+          const gsp = gMap.get(sp.label);
+          let deltaHtml = '<span class="split-delta" style="color:var(--muted)">' + Math.round(sp.speedKmh) + ' km/h</span>';
+          if (gsp) {
+            const ds = (sp.frames - gsp.frames) / 1000;
+            const col = ds <= 0 ? "var(--good)" : "var(--danger)";
+            deltaHtml = '<span class="split-delta" style="color:' + col + '">' + (ds <= 0 ? "-" : "+") + Math.abs(ds).toFixed(3) + 's</span>';
+          }
+          row.innerHTML =
+            '<span class="split-name">' + sp.label + '</span>' +
+            '<span class="split-time">' + (sp.frames / 1000).toFixed(3) + 's</span>' +
+            deltaHtml;
+          row.addEventListener("click", () => {
+            currentMs = Math.min(maxTimeMs, sp.frames);
+            playing = false;
+            playBtn.textContent = "Play";
+          });
+          splitsBox.appendChild(row);
+        }
+      }
+      if (markers) {
+        markers.innerHTML = "";
+        for (const sp of pSplits) {
+          if (sp.label === "FIN" || maxTimeMs <= 0) continue;
+          const tick = document.createElement("div");
+          tick.className = "cp-tick";
+          tick.style.left = Math.min(100, Math.max(0, (sp.frames / maxTimeMs) * 100)) + "%";
+          markers.appendChild(tick);
+        }
+      }
     }
 
     let autoFollowPb = true;
@@ -910,7 +1055,7 @@ function buildViewerHtml() {
     document.getElementById("refresh-btn").addEventListener("click", () => refreshReplaysList(false));
     autoPbBtn.addEventListener("click", () => {
       autoFollowPb = !autoFollowPb;
-      autoPbBtn.textContent = autoFollowPb ? "Auto-PB: ON" : "Auto-PB: OFF";
+      autoPbBtn.textContent = autoFollowPb ? "Auto-PB" : "Auto-PB Off";
       autoPbBtn.classList.toggle("active", autoFollowPb);
     });
     setInterval(() => { refreshReplaysList(true); }, 3000);
@@ -953,22 +1098,31 @@ function buildViewerHtml() {
       playBtn.textContent = playing ? "Pause" : "Play";
     }
     function cycleCam() {
-      camMode = camMode === "follow" ? "orbit" : camMode === "orbit" ? "top" : "follow";
-      camBtn.textContent = camMode === "follow" ? "Cam: Follow" : camMode === "orbit" ? "Cam: Orbit" : "Cam: Top";
+      camMode = camMode === "follow" ? "orbit" : "follow";
+      camBtn.textContent = camMode === "follow" ? "Follow" : "Orbit";
+      camBtn.classList.toggle("active", camMode === "orbit");
       if (camMode === "orbit") {
         const s = sampleAtTime(frames, currentMs);
         orbitTarget = s.pos.slice();
       }
     }
 
+    function stepMs(delta) {
+      playing = false;
+      playBtn.textContent = "Play";
+      currentMs = Math.max(0, Math.min(maxTimeMs, currentMs + delta));
+    }
+
     playBtn.addEventListener("click", togglePlay);
     document.getElementById("restart-btn").addEventListener("click", () => { currentMs = 0; playing = true; playBtn.textContent = "Pause"; });
+    document.getElementById("step-back-btn").addEventListener("click", () => stepMs(-50));
+    document.getElementById("step-fwd-btn").addEventListener("click", () => stepMs(50));
     camBtn.addEventListener("click", cycleCam);
     copyBtn.addEventListener("click", async () => {
       try {
         await navigator.clipboard.writeText(data.replayString);
         copyBtn.textContent = "Copied!";
-        setTimeout(() => { copyBtn.textContent = "Copy Replay String"; }, 1400);
+        setTimeout(() => { copyBtn.textContent = "Copy"; }, 1400);
       } catch {
         prompt("Replay string:", data.replayString);
       }
@@ -985,6 +1139,8 @@ function buildViewerHtml() {
       if (e.code === "Space") { e.preventDefault(); togglePlay(); }
       else if (e.key === "c" || e.key === "C") cycleCam();
       else if (e.key === "r" || e.key === "R") { currentMs = 0; playing = true; playBtn.textContent = "Pause"; }
+      else if (e.key === "ArrowLeft") { e.preventDefault(); stepMs(-50); }
+      else if (e.key === "ArrowRight") { e.preventDefault(); stepMs(50); }
     });
 
     function sampleAtTime(arr, ms) {
@@ -1014,7 +1170,8 @@ function buildViewerHtml() {
     }
     resize();
 
-    let camEye = [0, 10, -20];
+    let camFwd = [0, 0, 1];
+    let camInit = false;
     let lastTs = performance.now();
 
     function render(now) {
@@ -1036,7 +1193,9 @@ function buildViewerHtml() {
       // Update HUD
       document.getElementById("t-time").textContent = (s.frames / 1000).toFixed(3) + "s";
       document.getElementById("t-speed").textContent = Math.round(s.speedKmh) + " km/h";
-      document.getElementById("t-cp").textContent = s.cp + " / " + data.numCheckpoints;
+      const spdFill = document.getElementById("speed-fill");
+      if (spdFill) spdFill.style.width = Math.min(100, Math.max(0, (s.speedKmh / 340) * 100)).toFixed(1) + "%";
+      document.getElementById("t-cp").textContent = "CP " + s.cp + " / " + data.numCheckpoints;
       document.getElementById("t-frame").textContent = s.frames + " / " + maxTimeMs + " ms";
 
       document.getElementById("k-up").classList.toggle("on", !!s.controls.up);
@@ -1055,11 +1214,30 @@ function buildViewerHtml() {
         txt.textContent = contact ? (skid > 0.3 ? "SKID" : "GRIP") : "AIR";
       }
 
-      if (gs) {
-        const diff = s.speedKmh - gs.speedKmh;
+      if (gs && ghostFrames && ghostFrames.length > 1) {
+        const targetProg = s.prog || 0;
+        let lo = 0, hi = ghostFrames.length - 1;
+        while (lo < hi) {
+          const mid = (lo + hi) >>> 1;
+          if ((ghostFrames[mid].prog || 0) < targetProg) lo = mid + 1;
+          else hi = mid;
+        }
+        let ghostMsAtProg = ghostFrames[lo].frames;
+        if (lo > 0) {
+          const p0 = ghostFrames[lo - 1].prog || 0;
+          const p1 = ghostFrames[lo].prog || 0;
+          const f0 = ghostFrames[lo - 1].frames;
+          const f1 = ghostFrames[lo].frames;
+          if (p1 > p0) {
+            const frac = Math.max(0, Math.min(1, (targetProg - p0) / (p1 - p0)));
+            ghostMsAtProg = f0 + frac * (f1 - f0);
+          }
+        }
+        const deltaSec = (s.frames - ghostMsAtProg) / 1000;
         const el = document.getElementById("t-ghost");
-        el.textContent = (diff >= 0 ? "+" : "") + diff.toFixed(1) + " km/h";
-        el.style.color = diff >= 0 ? "#10b981" : "#ef4444";
+        const sign = deltaSec <= 0 ? "-" : "+";
+        el.textContent = sign + Math.abs(deltaSec).toFixed(3) + "s";
+        el.classList.toggle("behind", deltaSec > 0);
       }
 
       // Camera matrix
@@ -1068,29 +1246,48 @@ function buildViewerHtml() {
       let view;
       if (camMode === "follow") {
         const fwd = forwardFromQuat(s.quat);
-        const desiredEye = [
-          s.pos[0] - fwd[0] * 11,
-          s.pos[1] - fwd[1] * 11 + 4.8,
-          s.pos[2] - fwd[2] * 11,
+        // Smooth only horizontal heading so turns are silky, with ZERO positional lag behind the car
+        const hLen = Math.hypot(fwd[0], fwd[2]) || 1;
+        const fx = fwd[0] / hLen, fz = fwd[2] / hLen;
+        if (!camInit) {
+          camFwd = [fx, 0, fz];
+          camInit = true;
+        } else {
+          const hLerp = 1 - Math.exp(-14 * dt);
+          camFwd[0] += (fx - camFwd[0]) * hLerp;
+          camFwd[2] += (fz - camFwd[2]) * hLerp;
+          const nLen = Math.hypot(camFwd[0], camFwd[2]) || 1;
+          camFwd[0] /= nLen;
+          camFwd[2] /= nLen;
+        }
+        const eye = [
+          s.pos[0] - camFwd[0] * 10.5,
+          s.pos[1] + 4.4,
+          s.pos[2] - camFwd[2] * 10.5,
         ];
-        const lerp = 1 - Math.exp(-10 * dt);
-        camEye = [
-          camEye[0] + (desiredEye[0] - camEye[0]) * lerp,
-          camEye[1] + (desiredEye[1] - camEye[1]) * lerp,
-          camEye[2] + (desiredEye[2] - camEye[2]) * lerp,
-        ];
-        const target = [s.pos[0] + fwd[0] * 4, s.pos[1] + 1.2, s.pos[2] + fwd[2] * 4];
-        view = mat4LookAt(camEye, target, [0, 1, 0]);
-      } else if (camMode === "orbit") {
+        const target = [s.pos[0] + camFwd[0] * 4.5, s.pos[1] + 1.2, s.pos[2] + camFwd[2] * 4.5];
+        view = mat4LookAt(eye, target, [0, 1, 0]);
+      } else {
+        // Auto-follow the car (or midpoint of Primary & Ghost when racing close) while letting user freely orbit/zoom
+        let tx = s.pos[0], ty = s.pos[1] + 0.8, tz = s.pos[2];
+        if (gs) {
+          const dx = gs.pos[0] - s.pos[0];
+          const dy = gs.pos[1] - s.pos[1];
+          const dz = gs.pos[2] - s.pos[2];
+          if (dx * dx + dy * dy + dz * dz < 1600) {
+            tx = (s.pos[0] + gs.pos[0]) * 0.5;
+            ty = (s.pos[1] + gs.pos[1]) * 0.5 + 0.8;
+            tz = (s.pos[2] + gs.pos[2]) * 0.5;
+          }
+        }
+        const oLerp = 1 - Math.exp(-12 * dt);
+        orbitTarget[0] += (tx - orbitTarget[0]) * oLerp;
+        orbitTarget[1] += (ty - orbitTarget[1]) * oLerp;
+        orbitTarget[2] += (tz - orbitTarget[2]) * oLerp;
         const ex = orbitTarget[0] + orbitDist * Math.cos(orbitPitch) * Math.sin(orbitYaw);
         const ey = orbitTarget[1] + orbitDist * Math.sin(orbitPitch);
         const ez = orbitTarget[2] + orbitDist * Math.cos(orbitPitch) * Math.cos(orbitYaw);
         view = mat4LookAt([ex, ey, ez], orbitTarget, [0, 1, 0]);
-      } else {
-        const cx = (bmin[0] + bmax[0]) / 2;
-        const cz = (bmin[2] + bmax[2]) / 2;
-        const span = Math.max(bmax[0] - bmin[0], bmax[2] - bmin[2], 80);
-        view = mat4LookAt([cx, bmax[1] + span * 0.9, cz + 1], [cx, 0, cz], [0, 1, 0]);
       }
 
       const vp = mat4Mul(proj, view);
@@ -1265,6 +1462,7 @@ async function main() {
   const t0 = Date.now();
   const sim = await PolyTrackSim.create(VENDOR_DIR);
   const track = sim.loadTrackFile(trackPath);
+  const centerline = new TrackCenterline(track, sim.partMetaById);
   const trackGeom = extractTrackGeometry(track, sim.partMetaById);
   const simCache = new Map();
 
@@ -1276,7 +1474,7 @@ async function main() {
     }
     const str = fs.readFileSync(absPath, "utf8").trim();
     if (!str) throw new Error(`Replay file is empty: ${absPath}`);
-    const result = simulateReplay(sim, track, str);
+    const result = simulateReplay(sim, track, str, centerline);
     const entry = {
       mtimeMs: st.mtimeMs,
       relPath: path.relative(process.cwd(), absPath) || absPath,

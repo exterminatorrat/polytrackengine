@@ -376,6 +376,69 @@ def _select_pareto_beam(
     return selected[:beam_width]
 
 
+class _PolicyRestitcher:
+    """Rolls out a trained PPO policy from an exact 1ms TAS toggle prefix to the finish."""
+
+    def __init__(self, checkpoint_path: str | Path, track_path: str | Path, max_frames: int):
+        import torch
+
+        from env import NUM_ACTIONS, OBS_DIM, PolyTrackEnv
+        from train.model import ActorCritic, RunningMeanStd
+
+        self._torch = torch
+        ckpt = torch.load(Path(checkpoint_path), map_location="cpu", weights_only=False)
+        cfg = ckpt.get("config", {})
+        self.substeps = int(cfg.get("substeps", 30))
+        self.model = ActorCritic(
+            obs_dim=OBS_DIM,
+            num_actions=NUM_ACTIONS,
+            hidden_dim=int(cfg.get("hidden_dim", 256)),
+            use_layer_norm=bool(cfg.get("use_layer_norm", False)),
+            activation=str(cfg.get("activation", "tanh")),
+        )
+        self.model.load_state_dict(ckpt["model_state_dict"])
+        self.model.eval()
+        self.obs_rms = RunningMeanStd((OBS_DIM,))
+        self.obs_rms.load_state_dict(ckpt["obs_rms"])
+        self.env = PolyTrackEnv(
+            track_path=track_path,
+            substeps=self.substeps,
+            max_frames=max_frames,
+            wall_impulse_threshold=None,
+        )
+
+    def restitch_replays(
+        self, toggles: dict[str, list[int]], until_frame: int, num_rollouts: int = 3
+    ) -> list[str]:
+        replays: list[str] = []
+        temps = [0.0, 0.45, 0.75]
+        for r_idx in range(max(1, num_rollouts)):
+            temp = temps[r_idx] if r_idx < len(temps) else 0.75
+            obs, _ = self.env.reset_with_toggles(toggles, until_frame)
+            done = False
+            finished = False
+            while not done:
+                norm_obs = self.obs_rms.normalize(obs)
+                obs_t = self._torch.as_tensor(norm_obs, dtype=self._torch.float32).unsqueeze(0)
+                with self._torch.no_grad():
+                    logits = self.model.actor(obs_t)
+                    if temp <= 0.0:
+                        action = int(logits.argmax(dim=-1).item())
+                    else:
+                        dist = self._torch.distributions.Categorical(logits=logits / temp)
+                        action = int(dist.sample().item())
+                obs, _, term, trunc, info = self.env.step(action)
+                done = term or trunc
+                if info.get("has_finished"):
+                    finished = True
+            if finished:
+                replays.append(self.env.export_replay())
+        return replays
+
+    def close(self) -> None:
+        self.env.close()
+
+
 def bruteforce_replay(
     replay_path: str | Path,
     track_path: str | Path = _DEFAULT_TRACK,
@@ -388,8 +451,11 @@ def bruteforce_replay(
     speed_weight: float = 1.5,
     seed: int = 42,
     max_frames: int = 60000,
+    policy_path: str | Path | None = None,
+    policy_rollouts: int = 3,
+    coord_passes: int = 0,
 ) -> dict[str, Any]:
-    """Run 8-core segment-by-segment beam search + full-track 1ms polish on a replay."""
+    """Run multi-core segment-by-segment beam search + full-track 1ms polish on a replay."""
     num_workers = max(1, int(workers))
     beam_w = max(1, int(beam_width))
     replay_p = Path(replay_path)
@@ -403,6 +469,11 @@ def bruteforce_replay(
     rng = np.random.default_rng(seed)
     pool = [BruteforceWorker(track_path) for _ in range(num_workers)]
     lead = pool[0]
+    restitcher = (
+        _PolicyRestitcher(policy_path, track_path, max_frames)
+        if policy_path is not None
+        else None
+    )
 
     try:
         base_analysis = lead.analyze(replay_str, max_frames=max_frames)
@@ -595,6 +666,41 @@ def bruteforce_replay(
                             )
                         )
 
+            # Policy-guided re-stitching from faster checkpoint states
+            if restitcher is not None and not is_finish_seg:
+                stitched_replays: list[str] = []
+                for c in seg_beam:
+                    stitched_replays.extend(
+                        restitcher.restitch_replays(
+                            c.toggles, until_frame=c.seg_frame, num_rollouts=policy_rollouts
+                        )
+                    )
+                for idx_start in range(0, len(stitched_replays), num_workers):
+                    chunk_rep = stitched_replays[idx_start : idx_start + num_workers]
+                    for w, rep in zip(pool, chunk_rep):
+                        w.send({"cmd": "analyze", "replay": rep, "maxFrames": max_frames})
+                    analyses = [w.recv() for w in pool[: len(chunk_rep)]]
+                    for ana in analyses:
+                        if ana.get("hasFinished") and ana.get("finishFrames") is not None:
+                            ff = int(ana["finishFrames"])
+                            cps = ana["checkpointEvents"]
+                            prop = normalize_toggles(ana["toggles"])
+                            if ff < best_full_frames:
+                                best_full_frames = ff
+                                best_full_toggles = copy.deepcopy(prop)
+                            verified_beam.append(
+                                _BeamCandidate(
+                                    toggles=prop,
+                                    seg_frame=ff,
+                                    seg_speed=float(ana.get("maxSpeedKmh", 0.0)),
+                                    score=float(ff),
+                                    baseline_cp_frame=ff,
+                                    cut_frame=ff,
+                                    checkpoint_events=cps,
+                                    finish_frames=ff,
+                                )
+                            )
+
             if verified_beam:
                 verified_beam.sort(key=lambda c: c.finish_frames or max_frames)
                 current_beam = verified_beam[:beam_w]
@@ -648,11 +754,95 @@ def bruteforce_replay(
                         best_full_toggles = cand
 
         polish_saved = pre_polish_frames - best_full_frames
-        total_saved = initial_frames - best_full_frames
         print(
             f"  [Stage 2 Polish] {pre_polish_frames / 1000:.3f}s -> "
             f"{best_full_frames / 1000:.3f}s (-{polish_saved}ms)"
         )
+
+        # Stage 3: Deterministic De-Chatter + Multi-Scale Coordinate Descent Sweep
+        coord_saved = 0
+        if coord_passes > 0:
+            pre_coord = best_full_frames
+
+            def _eval_batch(cands_list: list[dict[str, list[int]]]) -> list[dict[str, Any]]:
+                out_res: list[dict[str, Any]] = []
+                for s_i in range(0, len(cands_list), num_workers):
+                    ch_c = cands_list[s_i : s_i + num_workers]
+                    for w, c in zip(pool, ch_c):
+                        w.send_eval_segment(
+                            c,
+                            target_cp=-1,
+                            max_frames=best_full_frames,
+                            wall_impulse_threshold=wall_impulse_threshold,
+                        )
+                    out_res.extend(w.recv() for w in pool[: len(ch_c)])
+                return out_res
+
+            # 3a. De-chatter pass: try deleting every short pulse (<160ms) in left/right/down
+            for ch_name in ("down", "left", "right"):
+                idx_pair = 0
+                while idx_pair + 1 < len(best_full_toggles[ch_name]):
+                    arr = best_full_toggles[ch_name]
+                    if arr[idx_pair + 1] - arr[idx_pair] <= 180:
+                        cand = copy.deepcopy(best_full_toggles)
+                        del cand[ch_name][idx_pair : idx_pair + 2]
+                        cand = normalize_toggles(cand)
+                        res = _eval_batch([cand])[0]
+                        if res.get("hasFinished") and res.get("finishFrames") is not None:
+                            ff = int(res["finishFrames"])
+                            if ff <= best_full_frames:
+                                best_full_frames = ff
+                                best_full_toggles = cand
+                                continue
+                    idx_pair += 2
+
+            # 3b. Multi-scale coordinate descent over every toggle in active channels
+            schedules = [
+                [-60, -30, -15, -7, 7, 15, 30, 60],
+                [-12, -6, -3, -1, 1, 3, 6, 12],
+                [-4, -2, -1, 1, 2, 4],
+            ]
+            for pass_i in range(coord_passes):
+                deltas_pass = schedules[min(pass_i, len(schedules) - 1)]
+                pass_start = best_full_frames
+                for ch_name in ("right", "left", "up", "down"):
+                    t_i = 0
+                    while t_i < len(best_full_toggles[ch_name]):
+                        orig_f = best_full_toggles[ch_name][t_i]
+                        if orig_f > best_full_frames:
+                            break
+                        cands_coord: list[dict[str, list[int]]] = []
+                        for d in deltas_pass:
+                            nf = _shift_toggle_in_bounds(orig_f, d, best_full_frames + 200)
+                            if nf == orig_f:
+                                continue
+                            cand = copy.deepcopy(best_full_toggles)
+                            cand[ch_name][t_i] = nf
+                            cands_coord.append(normalize_toggles(cand))
+                        if cands_coord:
+                            res_list = _eval_batch(cands_coord)
+                            best_cand_ff = best_full_frames
+                            best_cand_tog = None
+                            for cand, res in zip(cands_coord, res_list):
+                                if res.get("hasFinished") and res.get("finishFrames") is not None:
+                                    ff = int(res["finishFrames"])
+                                    if ff < best_cand_ff:
+                                        best_cand_ff = ff
+                                        best_cand_tog = cand
+                            if best_cand_tog is not None:
+                                best_full_frames = best_cand_ff
+                                best_full_toggles = best_cand_tog
+                        t_i += 1
+                print(
+                    f"  [Stage 3 Coord Pass {pass_i + 1}/{coord_passes}] "
+                    f"{pass_start / 1000:.3f}s -> {best_full_frames / 1000:.3f}s "
+                    f"(-{pass_start - best_full_frames}ms)"
+                )
+                if best_full_frames == pass_start and pass_i >= 1:
+                    break
+            coord_saved = pre_coord - best_full_frames
+
+        total_saved = initial_frames - best_full_frames
         print(
             f"Total bruteforce result: {initial_frames / 1000:.3f}s -> "
             f"{best_full_frames / 1000:.3f}s (saved {total_saved}ms)"
@@ -666,10 +856,13 @@ def bruteforce_replay(
             "best_finish_frames": best_full_frames,
             "improved_ms": total_saved,
             "polish_saved_ms": polish_saved,
+            "coord_saved_ms": coord_saved,
             "segments": segment_stats,
             "output_path": str(out_p),
         }
     finally:
+        if restitcher is not None:
+            restitcher.close()
         for w in pool:
             w.close()
 
@@ -701,6 +894,23 @@ def main() -> None:
     )
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--max-frames", type=int, default=60000)
+    p.add_argument(
+        "--policy",
+        default=None,
+        help="Optional PPO checkpoint (.pt) for policy-guided segment re-stitching",
+    )
+    p.add_argument(
+        "--policy-rollouts",
+        type=int,
+        default=3,
+        help="Rollouts per beam candidate when --policy is provided",
+    )
+    p.add_argument(
+        "--coord-passes",
+        type=int,
+        default=0,
+        help="Stage 3 deterministic de-chatter + multi-scale coordinate descent passes",
+    )
     args = p.parse_args()
 
     bruteforce_replay(
@@ -715,6 +925,9 @@ def main() -> None:
         speed_weight=args.speed_weight,
         seed=args.seed,
         max_frames=args.max_frames,
+        policy_path=args.policy,
+        policy_rollouts=args.policy_rollouts,
+        coord_passes=args.coord_passes,
     )
 
 
