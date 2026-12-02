@@ -16,6 +16,11 @@ const WALL_IMPULSE_THRESHOLD =
   process.argv[4] !== undefined && process.argv[4] !== "none"
     ? Number(process.argv[4])
     : null;
+const TIME_PENALTY = Number(process.argv[5] ?? process.env.POLYTRACK_TIME_PENALTY ?? 1.0);
+const FINISH_TIME_BONUS = Number(
+  process.argv[6] ?? process.env.POLYTRACK_FINISH_TIME_BONUS ?? 10.0
+);
+const SPEED_BONUS = Number(process.argv[7] ?? process.env.POLYTRACK_SPEED_BONUS ?? 0.0);
 
 // 12 discrete actions covering full PolyTrack driving + brake-tap drifting
 const ACTIONS = [
@@ -47,9 +52,33 @@ for (const pitchDeg of [-15, 15]) {
   RAY_DIRS_LOCAL.push([0, Math.sin(rad), Math.cos(rad)]);
 }
 
-const OBS_DIM = 68;
-const STEP_RESPONSE_BYTES = OBS_DIM * 4 + 32; // 272 + 32 = 304 bytes
-const RESET_RESPONSE_BYTES = OBS_DIM * 4; // 272 bytes
+const OBS_DIM = 91; // 68 base + 3 local angular velocity + 20 lookahead road widths
+const STEP_RESPONSE_BYTES = OBS_DIM * 4 + 32; // 364 + 32 = 396 bytes
+const RESET_RESPONSE_BYTES = OBS_DIM * 4; // 364 bytes
+
+function localAngularVelocity(prevQ, curQ, dtSec) {
+  if (dtSec <= 0) return [0, 0, 0];
+  // q_delta = inv(prevQ) * curQ in local frame
+  const ax = -prevQ.x,
+    ay = -prevQ.y,
+    az = -prevQ.z,
+    aw = prevQ.w;
+  const bx = curQ.x,
+    by = curQ.y,
+    bz = curQ.z,
+    bw = curQ.w;
+  let dx = aw * bx + ax * bw + ay * bz - az * by;
+  let dy = aw * by - ax * bz + ay * bw + az * bx;
+  let dz = aw * bz + ax * by - ay * bx + az * bw;
+  const dw = aw * bw - ax * bx - ay * by - az * bz;
+  if (dw < 0) {
+    dx = -dx;
+    dy = -dy;
+    dz = -dz;
+  }
+  const scale = 2.0 / dtSec;
+  return [dx * scale, dy * scale, dz * scale];
+}
 
 function rotateVecByQuat(vx, vy, vz, q) {
   const { x: qx, y: qy, z: qz, w: qw } = q;
@@ -67,11 +96,13 @@ const sim = await PolyTrackSim.create(ASSET_DIR);
 const track = sim.loadTrackFile(TRACK_PATH);
 const raycaster = new TrackRaycaster(track, sim.partMetaById);
 const centerline = new TrackCenterline(track, sim.partMetaById);
+centerline.precomputeRoadWidths(raycaster);
 const minWorldY = track.bounds.min.y * 5 - 30;
 
 let carId = sim.createCar(track);
 let recorder = new ReplayRecorder();
 let prevPos = { ...track.startTransform.position };
+let prevQuat = { ...track.startTransform.quaternion };
 let prevAction = ACTIONS[0];
 let centerlineIdx = 0;
 let prevProgress = 0;
@@ -149,7 +180,33 @@ function fillObs(state, proj, dtSec, maxImpulse, out) {
   out[o++] = (prevAction.right ? 1 : 0) - (prevAction.left ? 1 : 0);
   out[o++] = prevAction.up && prevAction.down ? 1 : 0;
 
-  return { minHorizRay, upY: upVec[1] };
+  // Local angular velocity (3): pitch, yaw (drift rate), roll
+  const angVel = localAngularVelocity(prevQuat, quat, dtSec);
+  out[o++] = Math.max(-5.0, Math.min(5.0, angVel[0] / 5.0));
+  out[o++] = Math.max(-5.0, Math.min(5.0, angVel[1] / 5.0));
+  out[o++] = Math.max(-5.0, Math.min(5.0, angVel[2] / 5.0));
+
+  // Upcoming left/right road widths at lookahead waypoints (10 * 2 = 20)
+  const widths = centerline.getLookaheadRoadWidths(proj.index, LOOKAHEAD_DISTANCES);
+  for (let k = 0; k < widths.length; k++) {
+    out[o++] = widths[k] / 30.0;
+  }
+
+  return { minHorizRay, upY: upVec[1], headingAlign, pos, quat, upVec };
+}
+
+function hasLowWallNear(pos, quat, upVec, maxDist) {
+  const ox = pos.x + upVec[0] * 0.35;
+  const oy = pos.y + upVec[1] * 0.35;
+  const oz = pos.z + upVec[2] * 0.35;
+  for (let r = 0; r < 9; r++) {
+    const ld = RAY_DIRS_LOCAL[r];
+    const wd = rotateVecByQuat(ld[0], ld[1], ld[2], quat);
+    if (raycaster.raycast(ox, oy, oz, wd[0], wd[1], wd[2], maxDist) < maxDist) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function doReset() {
@@ -157,6 +214,7 @@ function doReset() {
   recorder = new ReplayRecorder();
   prevAction = ACTIONS[0];
   prevPos = { ...track.startTransform.position };
+  prevQuat = { ...track.startTransform.quaternion };
   centerlineIdx = 0;
   prevProgress = 0;
   maxProgress = 0;
@@ -172,6 +230,7 @@ function doReset() {
   prevProgress = proj.progressMeters;
   maxProgress = proj.progressMeters;
   prevPos = { ...state.position };
+  prevQuat = { ...state.quaternion };
 
   fillObs(state, proj, 0, 0, resetRespF32);
   process.stdout.write(resetRespBuf);
@@ -182,6 +241,7 @@ function doResetPrefix(substeps, actionIds) {
   recorder = new ReplayRecorder();
   prevAction = ACTIONS[0];
   prevPos = { ...track.startTransform.position };
+  prevQuat = { ...track.startTransform.quaternion };
   centerlineIdx = 0;
   prevProgress = 0;
   maxProgress = 0;
@@ -196,12 +256,14 @@ function doResetPrefix(substeps, actionIds) {
   prevProgress = proj.progressMeters;
   maxProgress = proj.progressMeters;
   prevPos = { ...state.position };
+  prevQuat = { ...state.quaternion };
 
   let dtSec = 0;
   let lastMaxImpulse = 0;
   for (let i = 0; i < actionIds.length; i++) {
     const ctrl = ACTIONS[actionIds[i]] || ACTIONS[0];
     prevPos = { ...state.position };
+    prevQuat = { ...state.quaternion };
     state = sim.step(carId, ctrl, substeps, MAX_FRAMES);
     const actualTicks = state.actualTicks;
     lastMaxImpulse = state.maxImpulse;
@@ -234,6 +296,7 @@ function doResetPrefix(substeps, actionIds) {
 
   fillObs(state, proj, dtSec, lastMaxImpulse, resetRespF32);
   prevPos = { ...state.position };
+  prevQuat = { ...state.quaternion };
   process.stdout.write(resetRespBuf);
 }
 
@@ -273,33 +336,50 @@ function doStep(actionId, substeps) {
   reward += 1.0 * deltaProgress;
   reward += 0.5 * deltaMaxProgress;
   reward += 25.0 * cpDelta;
-  reward -= 1.0 * dtSec; // time penalty incentivizes faster lines
+  reward -= TIME_PENALTY * dtSec; // time penalty incentivizes faster lines
+  if (SPEED_BONUS > 0.0 && deltaProgress > 0.0) {
+    reward += SPEED_BONUS * (state.speedKmh / 100.0) * dtSec;
+  }
   if (maxImpulse > 2.0) {
     reward -= 0.05 * Math.min(maxImpulse, 20.0);
   }
 
+  const prevSteer = (prevAction.right ? 1 : 0) - (prevAction.left ? 1 : 0);
+  const curSteer = (ctrl.right ? 1 : 0) - (ctrl.left ? 1 : 0);
   prevAction = ctrl;
-  const { minHorizRay, upY } = fillObs(state, proj, dtSec, maxImpulse, stepRespF32);
+  const { minHorizRay, upY, headingAlign, pos, quat, upVec } = fillObs(
+    state,
+    proj,
+    dtSec,
+    maxImpulse,
+    stepRespF32
+  );
+  if ((prevSteer * curSteer < 0) || (headingAlign > 0.96 && curSteer !== prevSteer)) {
+    reward -= 0.015;
+  }
   prevPos = { ...state.position };
+  prevQuat = { ...state.quaternion };
   prevProgress = proj.progressMeters;
 
   let terminated = false;
   let truncated = false;
-  const nearWallOrFlipped =
-    minHorizRay < 3.5 || proj.distToCenter > 3.5 || upY < 0.5 || maxImpulse >= 150.0;
-  const wallHit =
+  const impulseExceeded =
     WALL_IMPULSE_THRESHOLD !== null &&
     Number.isFinite(WALL_IMPULSE_THRESHOLD) &&
     WALL_IMPULSE_THRESHOLD > 0 &&
     state.frames > 200 &&
-    maxImpulse >= WALL_IMPULSE_THRESHOLD &&
-    nearWallOrFlipped;
+    maxImpulse >= WALL_IMPULSE_THRESHOLD;
+  const nearWallOrFlipped =
+    minHorizRay < 1.6 ||
+    upY < 0.5 ||
+    (impulseExceeded && hasLowWallNear(pos, quat, upVec, 2.2));
+  const wallHit = impulseExceeded && nearWallOrFlipped;
 
   if (state.hasFinished) {
     terminated = true;
     const finishSec = (state.finishFrames ?? state.frames) / 1000.0;
     const maxSec = MAX_FRAMES / 1000.0;
-    reward += 200.0 + Math.max(0.0, (maxSec - finishSec) * 10.0);
+    reward += 200.0 + Math.max(0.0, (maxSec - finishSec) * FINISH_TIME_BONUS);
   } else if (
     wallHit ||
     state.frames >= MAX_FRAMES ||

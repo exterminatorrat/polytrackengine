@@ -40,8 +40,12 @@ class PPOConfig:
     seed: int = 42
     device: str = "cpu"
     resume: str | None = None
+    init_weights: str | None = None
     save_every: int = 10
     wall_impulse_threshold: float | None = 20.0
+    time_penalty: float = 1.0
+    finish_time_bonus: float = 10.0
+    speed_bonus: float = 0.0
     use_layer_norm: bool = False
     activation: str = "tanh"
     target_kl: float | None = 0.03
@@ -119,6 +123,9 @@ def train_ppo(cfg: PPOConfig) -> dict[str, object]:
     best_finish_frames: int | None = None
     best_progress_m = 0.0
 
+    if cfg.resume and cfg.init_weights:
+        raise ValueError("Cannot specify both --resume and --init-weights")
+
     if cfg.resume:
         ckpt = torch.load(cfg.resume, map_location=device, weights_only=False)
         model.load_state_dict(ckpt["model_state_dict"])
@@ -133,6 +140,14 @@ def train_ppo(cfg: PPOConfig) -> dict[str, object]:
             f"Resumed from {cfg.resume} @ step={global_step:,}, "
             f"best_progress={best_progress_m:.1f}m, best_finish={best_finish_frames}"
         )
+    elif cfg.init_weights:
+        ckpt = torch.load(cfg.init_weights, map_location=device, weights_only=False)
+        model.load_state_dict(ckpt["model_state_dict"])
+        obs_rms.load_state_dict(ckpt["obs_rms"])
+        print(
+            f"Initialized weights + obs_rms from {cfg.init_weights} "
+            f"(fresh global_step=0, optimizer, schedules)"
+        )
 
     vec = PolyTrackVecEnv(
         num_envs=cfg.num_envs,
@@ -141,6 +156,9 @@ def train_ppo(cfg: PPOConfig) -> dict[str, object]:
         max_frames=cfg.max_frames,
         capture_finish_replay=True,
         wall_impulse_threshold=cfg.wall_impulse_threshold,
+        time_penalty=cfg.time_penalty,
+        finish_time_bonus=cfg.finish_time_bonus,
+        speed_bonus=cfg.speed_bonus,
     )
 
     batch_size = cfg.num_envs * cfg.rollout_steps
@@ -439,8 +457,12 @@ def parse_args() -> PPOConfig:
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--device", default="cpu", choices=["cpu", "mps", "auto"])
     p.add_argument("--resume", default=None)
+    p.add_argument("--init-weights", default=None)
     p.add_argument("--save-every", type=int, default=10)
     p.add_argument("--wall-impulse-threshold", type=float, default=20.0)
+    p.add_argument("--time-penalty", type=float, default=1.0)
+    p.add_argument("--finish-time-bonus", type=float, default=10.0)
+    p.add_argument("--speed-bonus", type=float, default=0.0)
     p.add_argument("--use-layer-norm", action="store_true")
     p.add_argument("--activation", default="tanh", choices=["tanh", "silu"])
     p.add_argument("--target-kl", type=float, default=0.03)

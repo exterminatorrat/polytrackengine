@@ -12,7 +12,7 @@ import gymnasium as gym
 import numpy as np
 from gymnasium import spaces
 
-OBS_DIM = 68
+OBS_DIM = 91
 NUM_ACTIONS = 12
 
 _CMD_RESET = 1
@@ -60,6 +60,9 @@ class _NodeWorkerHandle:
         track_path: str | Path,
         max_frames: int = 60000,
         wall_impulse_threshold: float | None = 20.0,
+        time_penalty: float = 1.0,
+        finish_time_bonus: float = 10.0,
+        speed_bonus: float = 0.0,
     ):
         node_bin = _find_node()
         thresh_arg = (
@@ -68,7 +71,16 @@ class _NodeWorkerHandle:
             else "none"
         )
         self.proc = subprocess.Popen(
-            [node_bin, str(_WORKER_SCRIPT), str(track_path), str(max_frames), thresh_arg],
+            [
+                node_bin,
+                str(_WORKER_SCRIPT),
+                str(track_path),
+                str(max_frames),
+                thresh_arg,
+                str(float(time_penalty)),
+                str(float(finish_time_bonus)),
+                str(float(speed_bonus)),
+            ],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -151,18 +163,29 @@ class PolyTrackEnv(gym.Env):
         substeps: int = 50,
         max_frames: int = 60000,
         wall_impulse_threshold: float | None = 20.0,
+        time_penalty: float = 1.0,
+        finish_time_bonus: float = 10.0,
+        speed_bonus: float = 0.0,
     ):
         super().__init__()
         self.track_path = Path(track_path)
         self.substeps = int(substeps)
         self.max_frames = int(max_frames)
         self.wall_impulse_threshold = wall_impulse_threshold
+        self.time_penalty = float(time_penalty)
+        self.finish_time_bonus = float(finish_time_bonus)
+        self.speed_bonus = float(speed_bonus)
         self.observation_space = spaces.Box(
             low=-np.inf, high=np.inf, shape=(OBS_DIM,), dtype=np.float32
         )
         self.action_space = spaces.Discrete(NUM_ACTIONS)
         self._worker = _NodeWorkerHandle(
-            self.track_path, self.max_frames, self.wall_impulse_threshold
+            self.track_path,
+            self.max_frames,
+            self.wall_impulse_threshold,
+            self.time_penalty,
+            self.finish_time_bonus,
+            self.speed_bonus,
         )
 
     def reset(
@@ -209,6 +232,9 @@ class PolyTrackVecEnv:
         max_frames: int = 60000,
         capture_finish_replay: bool = True,
         wall_impulse_threshold: float | None = 20.0,
+        time_penalty: float = 1.0,
+        finish_time_bonus: float = 10.0,
+        speed_bonus: float = 0.0,
     ):
         self.num_envs = int(num_envs)
         self.track_path = Path(track_path)
@@ -216,13 +242,23 @@ class PolyTrackVecEnv:
         self.max_frames = int(max_frames)
         self.capture_finish_replay = capture_finish_replay
         self.wall_impulse_threshold = wall_impulse_threshold
+        self.time_penalty = float(time_penalty)
+        self.finish_time_bonus = float(finish_time_bonus)
+        self.speed_bonus = float(speed_bonus)
 
         self.single_observation_space = spaces.Box(
             low=-np.inf, high=np.inf, shape=(OBS_DIM,), dtype=np.float32
         )
         self.single_action_space = spaces.Discrete(NUM_ACTIONS)
         self._workers = [
-            _NodeWorkerHandle(self.track_path, self.max_frames, self.wall_impulse_threshold)
+            _NodeWorkerHandle(
+                self.track_path,
+                self.max_frames,
+                self.wall_impulse_threshold,
+                self.time_penalty,
+                self.finish_time_bonus,
+                self.speed_bonus,
+            )
             for _ in range(self.num_envs)
         ]
         self.is_prefix = np.zeros(self.num_envs, dtype=np.bool_)
