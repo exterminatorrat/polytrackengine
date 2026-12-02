@@ -10,19 +10,29 @@ Headless PolyTrack simulation engine and Deep RL training framework for optimizi
 - `sim/replay.mjs` — Records controls and serializes/deserializes PolyTrack-compatible replay strings.
 - `sim/benchmark.mjs` — Verifies determinism, replay parity, and single/multi-core simulation throughput.
 
-## Quickstart (Phase 1)
+## Quickstart
 
 ```bash
 # 1. Fetch local PolyTrack 0.6.3 assets & extract collision geometry (one-time)
 npm run fetch:polytrack
 
-# 2. Run determinism check + throughput benchmark on Summer 1
+# 2. Run determinism check + multi-core throughput benchmark
 npm run bench:sim
+
+# 3. Install Python dependencies and run tests
+uv sync --extra dev
+uv run pytest -s
+
+# 4. Train PPO on Summer 1 (auto-exports PB replays to runs/summer1_ppo/replays/)
+uv run python -m train.ppo --total-steps 500000 --num-envs 8
+
+# 5. Evaluate a checkpoint greedily and export a PolyTrack replay
+uv run python -m train.eval runs/summer1_ppo/latest_model.pt --replay-out runs/summer1_ppo/eval.replay
 ```
 
 ## Roadmap
 
 - [x] **Phase 1:** Repo bootstrap, asset extractor, headless Node.js WASM physics engine, track parser, replay serializer, multi-core benchmark
 - [x] **Phase 2:** Python Gymnasium vectorized environment (`env/`), binary IPC bridge, virtual track centerline & wall raycast observations, dense reward shaping
-- [ ] **Phase 3:** Deep RL training pipeline (`train/` — PPO baseline → IQN) with automatic PB replay export
-- [ ] **Phase 4:** Per-track WR fine-tuning (checkpoint curriculum + trajectory refinement) and multi-track generalization
+- [x] **Phase 3:** Deep RL training pipeline (`train/` — CleanRL-style PPO with running obs normalization, checkpointing, greedy evaluator, and automatic PB replay export)
+- [ ] **Phase 4:** Per-track WR fine-tuning (IQN upgrade, checkpoint/state-reset curriculum, trajectory refinement) and multi-track generalization
