@@ -1,0 +1,23 @@
+# Local PolyTrack game assets (proprietary, fetched locally)
+vendor/
+
+# Training runs, checkpoints, exported replays, logs
+runs/
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Node
+node_modules/
+npm-debug.log*
+
+# OS / Editor
+.DS_Store
+.vscode/
+.idea/

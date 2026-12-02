@@ -1,0 +1,14 @@
+{
+  "name": "polytrackengine",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Headless PolyTrack simulation engine and RL training framework",
+  "scripts": {
+    "fetch:polytrack": "node scripts/fetch_polytrack.mjs",
+    "bench:sim": "node sim/benchmark.mjs"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}
