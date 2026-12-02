@@ -56,6 +56,7 @@ class IQNConfig:
     time_penalty: float = 1.0
     finish_time_bonus: float = 10.0
     speed_bonus: float = 0.0
+    reward_scale: float = 0.05
     prefix_prob: float = 0.5
     prefix_prob_end: float = 0.1
 
@@ -454,7 +455,9 @@ def train_iqn(cfg: IQNConfig) -> dict[str, object]:
             )
             obs_rms.update(next_raw_obs)
             dones = np.logical_or(terms, truncs)
-            replay_buffer.add_batch(raw_obs, act_np, rewards, next_raw_obs, dones)
+            replay_buffer.add_batch(
+                raw_obs, act_np, rewards * cfg.reward_scale, next_raw_obs, dones
+            )
 
             raw_obs = next_raw_obs
             global_step += cfg.num_envs
@@ -771,6 +774,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--time-penalty", type=float, default=1.0)
     p.add_argument("--finish-time-bonus", type=float, default=10.0)
     p.add_argument("--speed-bonus", type=float, default=0.0)
+    p.add_argument("--reward-scale", type=float, default=0.05)
     p.add_argument("--prefix-prob", type=float, default=0.5)
     p.add_argument("--prefix-prob-end", type=float, default=0.1)
 

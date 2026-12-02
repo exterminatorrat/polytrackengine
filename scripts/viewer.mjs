@@ -496,6 +496,7 @@ function buildViewerHtml() {
     <select id="ghost-select"><option value="none">(None)</option></select>
   </label>
   <button id="refresh-btn" title="Refresh replay list">↻</button>
+  <button id="auto-pb-btn" class="active" title="Automatically load and play new PB replays as soon as they appear">Auto-PB: ON</button>
   <button id="cam-btn" title="Shortcut: C">Cam: Follow</button>
   <button id="copy-btn">Copy Replay String</button>
 </div>
@@ -819,41 +820,100 @@ function buildViewerHtml() {
       document.getElementById("ghost-row").style.display = (ghostFrames && ghostFrames.length > 0) ? "flex" : "none";
     }
 
-    async function refreshReplaysList() {
-      const listRes = await fetch("/__replays_list.json");
-      const { replays } = await listRes.json();
+    let autoFollowPb = true;
+    const autoPbBtn = document.getElementById("auto-pb-btn");
+    let knownReplayMtimes = new Map();
+    let initializedReplayScan = false;
+
+    function isPbFileName(name) {
+      return /(?:^|[_-])pb[_-]|live_pb\.replay$/i.test(name);
+    }
+
+    async function loadPair(primaryPath, ghostPath) {
+      const p = encodeURIComponent(primaryPath);
+      const g = encodeURIComponent(ghostPath || "none");
+      const res = await fetch("/__replay_data.json?primary=" + p + "&ghost=" + g);
+      if (!res.ok) return false;
+      const nextData = await res.json();
+      applyDataState(nextData);
+      return true;
+    }
+
+    async function refreshReplaysList(autoCheck = false) {
+      let replays = [];
+      try {
+        const listRes = await fetch("/__replays_list.json");
+        if (!listRes.ok) return;
+        const json = await listRes.json();
+        replays = json.replays || [];
+      } catch {
+        return;
+      }
+
       const curPrimary = data.replayPath;
       const curGhost = data.ghostPath || "none";
 
+      let updatedTarget = null;
+      if (initializedReplayScan && autoCheck && autoFollowPb) {
+        // 1. In-place update of currently loaded primary file
+        const curEntry = replays.find((r) => r.path === curPrimary);
+        const prevCurMtime = knownReplayMtimes.get(curPrimary);
+        if (curEntry && prevCurMtime !== undefined && curEntry.mtimeMs > prevCurMtime) {
+          updatedTarget = { primary: curPrimary, ghost: curGhost };
+        }
+        // 2. Brand-new or updated PB replay file (replays is sorted newest-first)
+        if (!updatedTarget) {
+          for (const r of replays) {
+            if (!isPbFileName(r.name)) continue;
+            const prevM = knownReplayMtimes.get(r.path);
+            if (prevM === undefined || r.mtimeMs > prevM) {
+              const nextGhost = r.path !== curPrimary ? curPrimary : curGhost;
+              updatedTarget = { primary: r.path, ghost: nextGhost };
+              break;
+            }
+          }
+        }
+      }
+
+      knownReplayMtimes = new Map(replays.map((r) => [r.path, r.mtimeMs]));
+      initializedReplayScan = true;
+
+      if (updatedTarget) {
+        await loadPair(updatedTarget.primary, updatedTarget.ghost);
+      }
+
+      const activePrimary = data.replayPath;
+      const activeGhost = data.ghostPath || "none";
       primarySel.innerHTML = "";
       ghostSel.innerHTML = '<option value="none">(None)</option>';
       for (const r of replays) {
         const opt1 = document.createElement("option");
         opt1.value = r.path;
         opt1.textContent = r.path;
-        if (r.path === curPrimary) opt1.selected = true;
+        if (r.path === activePrimary) opt1.selected = true;
         primarySel.appendChild(opt1);
 
         const opt2 = document.createElement("option");
         opt2.value = r.path;
         opt2.textContent = r.path;
-        if (r.path === curGhost) opt2.selected = true;
+        if (r.path === activeGhost) opt2.selected = true;
         ghostSel.appendChild(opt2);
       }
     }
 
     async function switchReplays() {
-      const p = encodeURIComponent(primarySel.value);
-      const g = encodeURIComponent(ghostSel.value);
-      const res = await fetch("/__replay_data.json?primary=" + p + "&ghost=" + g);
-      if (!res.ok) return;
-      const nextData = await res.json();
-      applyDataState(nextData);
+      await loadPair(primarySel.value, ghostSel.value);
     }
 
     primarySel.addEventListener("change", switchReplays);
     ghostSel.addEventListener("change", switchReplays);
-    document.getElementById("refresh-btn").addEventListener("click", refreshReplaysList);
+    document.getElementById("refresh-btn").addEventListener("click", () => refreshReplaysList(false));
+    autoPbBtn.addEventListener("click", () => {
+      autoFollowPb = !autoFollowPb;
+      autoPbBtn.textContent = autoFollowPb ? "Auto-PB: ON" : "Auto-PB: OFF";
+      autoPbBtn.classList.toggle("active", autoFollowPb);
+    });
+    setInterval(() => { refreshReplaysList(true); }, 3000);
     let camMode = "follow"; // follow | orbit | top
     let orbitYaw = 0.6;
     let orbitPitch = 0.45;
@@ -1279,10 +1339,7 @@ async function main() {
         if (gParam !== null) {
           ghostAbs = gParam === "" || gParam === "none" ? null : path.resolve(gParam);
         }
-        const payload =
-          primaryAbs === absReplayPath && ghostAbs === absGhostPath
-            ? initialData
-            : buildPayload(primaryAbs, ghostAbs);
+        const payload = buildPayload(primaryAbs, ghostAbs);
         const body = JSON.stringify(payload);
         res.writeHead(200, {
           "Content-Type": "application/json; charset=utf-8",

@@ -98,6 +98,28 @@ const raycaster = new TrackRaycaster(track, sim.partMetaById);
 const centerline = new TrackCenterline(track, sim.partMetaById);
 centerline.precomputeRoadWidths(raycaster);
 const minWorldY = track.bounds.min.y * 5 - 30;
+const checkpointProgressMeters = [];
+{
+  let cpStartIdx = 0;
+  for (let i = 0; i < track.checkpoints.length; i++) {
+    const cp = track.checkpoints[i];
+    let bestIdx = cpStartIdx;
+    let bestD2 = Infinity;
+    for (let j = cpStartIdx; j < centerline.points.length; j++) {
+      const pt = centerline.points[j];
+      const dx = pt[0] - cp.x;
+      const dy = pt[1] - cp.y;
+      const dz = pt[2] - cp.z;
+      const d2 = dx * dx + dy * dy + dz * dz;
+      if (d2 < bestD2) {
+        bestD2 = d2;
+        bestIdx = j;
+      }
+    }
+    checkpointProgressMeters.push(bestIdx * centerline.spacing);
+    cpStartIdx = bestIdx;
+  }
+}
 
 let carId = sim.createCar(track);
 let recorder = new ReplayRecorder();
@@ -340,8 +362,13 @@ function doStep(actionId, substeps) {
   if (SPEED_BONUS > 0.0 && deltaProgress > 0.0) {
     reward += SPEED_BONUS * (state.speedKmh / 100.0) * dtSec;
   }
+  const wallKillEnabled =
+    WALL_IMPULSE_THRESHOLD !== null &&
+    Number.isFinite(WALL_IMPULSE_THRESHOLD) &&
+    WALL_IMPULSE_THRESHOLD > 0;
   if (maxImpulse > 2.0) {
-    reward -= 0.05 * Math.min(maxImpulse, 20.0);
+    const impulseWeight = wallKillEnabled ? 0.05 : 0.005;
+    reward -= impulseWeight * Math.min(maxImpulse, 20.0);
   }
 
   const prevSteer = (prevAction.right ? 1 : 0) - (prevAction.left ? 1 : 0);
@@ -354,6 +381,16 @@ function doStep(actionId, substeps) {
     maxImpulse,
     stepRespF32
   );
+  if (
+    SPEED_BONUS > 0.0 &&
+    (!ctrl.up || ctrl.down) &&
+    state.speedKmh < 160.0 &&
+    headingAlign > 0.88 &&
+    minHorizRay > 2.5
+  ) {
+    // Penalize lifting off throttle or braking on open straights / launch
+    reward -= 1.5 * dtSec;
+  }
   if ((prevSteer * curSteer < 0) || (headingAlign > 0.96 && curSteer !== prevSteer)) {
     reward -= 0.015;
   }
@@ -375,12 +412,17 @@ function doStep(actionId, substeps) {
     (impulseExceeded && hasLowWallNear(pos, quat, upVec, 2.2));
   const wallHit = impulseExceeded && nearWallOrFlipped;
 
+  const missedCheckpoint =
+    state.nextCheckpointIndex < checkpointProgressMeters.length &&
+    proj.progressMeters > checkpointProgressMeters[state.nextCheckpointIndex] + 45.0;
+
   if (state.hasFinished) {
     terminated = true;
     const finishSec = (state.finishFrames ?? state.frames) / 1000.0;
     const maxSec = MAX_FRAMES / 1000.0;
     reward += 200.0 + Math.max(0.0, (maxSec - finishSec) * FINISH_TIME_BONUS);
   } else if (
+    missedCheckpoint ||
     wallHit ||
     state.frames >= MAX_FRAMES ||
     noProgressFrames >= 4000 ||
@@ -388,7 +430,9 @@ function doStep(actionId, substeps) {
     state.position.y < minWorldY
   ) {
     truncated = true;
-    if (wallHit) {
+    if (missedCheckpoint) {
+      reward -= 20.0; // skipped mandatory checkpoint
+    } else if (wallHit) {
       reward -= 15.0; // border/wall crash
     } else if (state.frames < MAX_FRAMES) {
       reward -= 10.0; // stuck or flew off track
