@@ -408,29 +408,60 @@ export class PolyTrackSim {
 
   /**
    * Advance the simulation by `substeps` 1ms physics frames with the given controls.
-   * Returns the parsed car state after the final substep.
+   * Stops early if the car crosses the finish line or hits `maxFrames`.
+   * Avoids allocating parsed JS state objects on intermediate ticks.
    */
-  step(carId, controls, substeps = 1) {
+  step(carId, controls, substeps = 1, maxFrames = 5999999) {
     const up = !!controls.up;
     const right = !!controls.right;
     const down = !!controls.down;
     const left = !!controls.left;
     const reset = !!controls.reset;
 
+    let actualTicks = 0;
+    let maxImpulse = 0;
+    const ptr = this.stateBufPtr;
+
     for (let s = 0; s < substeps; s++) {
       this.mod.ccall(
         "updateCarModel",
         "void",
         ["number", "boolean", "boolean", "boolean", "boolean", "boolean", "number"],
-        [carId, up, right, down, left, reset, this.stateBufPtr]
+        [carId, up, right, down, left, reset, ptr]
       );
+      actualTicks++;
+
+      const heap = this.mod.HEAPU8;
+      // Byte layout after 4-byte carId: [frames:3][speedKmh:4][flags:1]
+      const frames = heap[ptr + 4] | (heap[ptr + 5] << 8) | (heap[ptr + 6] << 16);
+      const flags = heap[ptr + 11];
+      const hasFinished = (flags & 2) !== 0;
+
+      // Fast collision impulse peek: offset = 4 + 3 + 4 + 1 + (hasFinished?3:0) + 2 + 12 + 16 = 42 (+3)
+      const impOff = ptr + (hasFinished ? 45 : 42);
+      const numImp = heap[impOff];
+      if (numImp > 0) {
+        const dv = new DataView(heap.buffer, impOff + 1, numImp * 4);
+        for (let k = 0; k < numImp; k++) {
+          const val = dv.getFloat32(k * 4, true);
+          if (val > maxImpulse) maxImpulse = val;
+        }
+      }
+
+      if (hasFinished || frames >= maxFrames) {
+        break;
+      }
     }
+
     const raw = new Uint8Array(
       this.mod.HEAPU8.buffer,
-      this.stateBufPtr,
+      ptr,
       CAR_STATE_BUFFER_BYTES
     );
-    return parseCarState(raw);
+    const state = parseCarState(raw);
+    state.actualTicks = actualTicks;
+    state.maxImpulse = maxImpulse;
+    return state;
   }
 
   dispose() {

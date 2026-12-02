@@ -23,6 +23,6 @@ npm run bench:sim
 ## Roadmap
 
 - [x] **Phase 1:** Repo bootstrap, asset extractor, headless Node.js WASM physics engine, track parser, replay serializer, multi-core benchmark
-- [ ] **Phase 2:** Python Gymnasium vectorized environment (`env/`), binary IPC bridge, virtual track centerline & wall raycast observations, dense reward shaping
+- [x] **Phase 2:** Python Gymnasium vectorized environment (`env/`), binary IPC bridge, virtual track centerline & wall raycast observations, dense reward shaping
 - [ ] **Phase 3:** Deep RL training pipeline (`train/` — PPO baseline → IQN) with automatic PB replay export
 - [ ] **Phase 4:** Per-track WR fine-tuning (checkpoint curriculum + trajectory refinement) and multi-track generalization

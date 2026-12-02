@@ -1,0 +1,239 @@
+from __future__ import annotations
+
+import os
+import shutil
+import struct
+import subprocess
+from pathlib import Path
+from typing import Any, ClassVar
+
+import gymnasium as gym
+import numpy as np
+from gymnasium import spaces
+
+OBS_DIM = 68
+NUM_ACTIONS = 12
+
+_CMD_RESET = 1
+_CMD_STEP = 2
+_CMD_EXPORT_REPLAY = 3
+_CMD_CLOSE = 4
+
+_RESET_BYTES = OBS_DIM * 4
+_STEP_META_FMT = "<fiifffiI"  # reward, frames, finishFrames, speed, progress, maxProgress, cp, flags
+_STEP_META_BYTES = struct.calcsize(_STEP_META_FMT)  # 32
+_STEP_BYTES = _RESET_BYTES + _STEP_META_BYTES  # 304
+
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+_DEFAULT_TRACK = _REPO_ROOT / "vendor/polytrack/0.6.3/tracks/official/summer1.track"
+_WORKER_SCRIPT = _REPO_ROOT / "sim/worker_server.mjs"
+
+
+def _find_node() -> str:
+    node = shutil.which("node")
+    if node:
+        return node
+    for candidate in ("/opt/homebrew/bin/node", "/usr/local/bin/node"):
+        if os.path.exists(candidate):
+            return candidate
+    raise FileNotFoundError("Could not locate `node` binary on PATH or /opt/homebrew/bin/node")
+
+
+def _read_exact(stream, n: int) -> bytes:
+    buf = bytearray(n)
+    view = memoryview(buf)
+    got = 0
+    while got < n:
+        chunk = stream.read(n - got)
+        if not chunk:
+            raise EOFError(f"Worker closed stdout unexpectedly (read {got}/{n} bytes)")
+        view[got : got + len(chunk)] = chunk
+        got += len(chunk)
+    return bytes(buf)
+
+
+class _NodeWorkerHandle:
+    def __init__(self, track_path: str | Path, max_frames: int = 60000):
+        node_bin = _find_node()
+        self.proc = subprocess.Popen(
+            [node_bin, str(_WORKER_SCRIPT), str(track_path), str(max_frames)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            cwd=str(_REPO_ROOT),
+            bufsize=0,
+        )
+
+    def send_reset(self) -> None:
+        assert self.proc.stdin is not None
+        self.proc.stdin.write(struct.pack("<BBH", _CMD_RESET, 0, 0))
+        self.proc.stdin.flush()
+
+    def recv_reset(self) -> np.ndarray:
+        assert self.proc.stdout is not None
+        raw = _read_exact(self.proc.stdout, _RESET_BYTES)
+        return np.frombuffer(raw, dtype=np.float32).copy()
+
+    def send_step(self, action: int, substeps: int) -> None:
+        assert self.proc.stdin is not None
+        self.proc.stdin.write(struct.pack("<BBH", _CMD_STEP, int(action), int(substeps)))
+        self.proc.stdin.flush()
+
+    def recv_step(self) -> tuple[np.ndarray, float, bool, bool, dict[str, Any]]:
+        assert self.proc.stdout is not None
+        raw = _read_exact(self.proc.stdout, _STEP_BYTES)
+        obs = np.frombuffer(raw[:_RESET_BYTES], dtype=np.float32).copy()
+        reward, frames, finish_frames, speed_kmh, progress, max_progress, cp, flags = struct.unpack(
+            _STEP_META_FMT, raw[_RESET_BYTES:]
+        )
+        terminated = bool(flags & 1)
+        truncated = bool(flags & 2)
+        has_finished = bool(flags & 4)
+        info = {
+            "frames": frames,
+            "finish_frames": None if finish_frames < 0 else finish_frames,
+            "speed_kmh": speed_kmh,
+            "progress_m": progress,
+            "max_progress_m": max_progress,
+            "checkpoint": cp,
+            "has_finished": has_finished,
+        }
+        return obs, float(reward), terminated, truncated, info
+
+    def export_replay(self) -> str:
+        assert self.proc.stdin is not None and self.proc.stdout is not None
+        self.proc.stdin.write(struct.pack("<BBH", _CMD_EXPORT_REPLAY, 0, 0))
+        self.proc.stdin.flush()
+        (length,) = struct.unpack("<I", _read_exact(self.proc.stdout, 4))
+        return _read_exact(self.proc.stdout, length).decode("utf-8")
+
+    def close(self) -> None:
+        if self.proc.poll() is None:
+            try:
+                assert self.proc.stdin is not None
+                self.proc.stdin.write(struct.pack("<BBH", _CMD_CLOSE, 0, 0))
+                self.proc.stdin.flush()
+                self.proc.wait(timeout=2)
+            except (OSError, subprocess.SubprocessError):
+                self.proc.kill()
+                self.proc.wait()
+
+
+class PolyTrackEnv(gym.Env):
+    """Single-worker Gymnasium environment backed by PolyTrack 0.6.3 headless WASM physics."""
+
+    metadata: ClassVar[dict[str, Any]] = {"render_modes": []}
+
+    def __init__(
+        self,
+        track_path: str | Path = _DEFAULT_TRACK,
+        substeps: int = 50,
+        max_frames: int = 60000,
+    ):
+        super().__init__()
+        self.track_path = Path(track_path)
+        self.substeps = int(substeps)
+        self.max_frames = int(max_frames)
+        self.observation_space = spaces.Box(
+            low=-np.inf, high=np.inf, shape=(OBS_DIM,), dtype=np.float32
+        )
+        self.action_space = spaces.Discrete(NUM_ACTIONS)
+        self._worker = _NodeWorkerHandle(self.track_path, self.max_frames)
+
+    def reset(
+        self, *, seed: int | None = None, options: dict[str, Any] | None = None
+    ) -> tuple[np.ndarray, dict[str, Any]]:
+        super().reset(seed=seed)
+        self._worker.send_reset()
+        obs = self._worker.recv_reset()
+        return obs, {}
+
+    def step(
+        self, action: int
+    ) -> tuple[np.ndarray, float, bool, bool, dict[str, Any]]:
+        self._worker.send_step(int(action), self.substeps)
+        return self._worker.recv_step()
+
+    def export_replay(self) -> str:
+        return self._worker.export_replay()
+
+    def close(self) -> None:
+        self._worker.close()
+
+
+class PolyTrackVecEnv:
+    """
+    Fast parallel vectorized environment running N independent Node.js WASM workers.
+    All N workers execute physics steps concurrently across CPU cores.
+    Auto-resets finished/truncated environments and stores `final_info` + `final_replay`
+    when an episode finishes.
+    """
+
+    def __init__(
+        self,
+        num_envs: int = 8,
+        track_path: str | Path = _DEFAULT_TRACK,
+        substeps: int = 50,
+        max_frames: int = 60000,
+        capture_finish_replay: bool = True,
+    ):
+        self.num_envs = int(num_envs)
+        self.track_path = Path(track_path)
+        self.substeps = int(substeps)
+        self.max_frames = int(max_frames)
+        self.capture_finish_replay = capture_finish_replay
+
+        self.single_observation_space = spaces.Box(
+            low=-np.inf, high=np.inf, shape=(OBS_DIM,), dtype=np.float32
+        )
+        self.single_action_space = spaces.Discrete(NUM_ACTIONS)
+        self._workers = [
+            _NodeWorkerHandle(self.track_path, self.max_frames)
+            for _ in range(self.num_envs)
+        ]
+
+    def reset(self) -> np.ndarray:
+        for w in self._workers:
+            w.send_reset()
+        obs = np.stack([w.recv_reset() for w in self._workers], axis=0)
+        return obs
+
+    def step(
+        self, actions: np.ndarray | list[int]
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, list[dict[str, Any]]]:
+        for w, act in zip(self._workers, actions):
+            w.send_step(int(act), self.substeps)
+
+        obs_list = []
+        rewards = np.empty(self.num_envs, dtype=np.float32)
+        terminateds = np.empty(self.num_envs, dtype=np.bool_)
+        truncateds = np.empty(self.num_envs, dtype=np.bool_)
+        infos: list[dict[str, Any]] = []
+
+        reset_indices: list[int] = []
+        for i, w in enumerate(self._workers):
+            ob, rew, term, trunc, info = w.recv_step()
+            obs_list.append(ob)
+            rewards[i] = rew
+            terminateds[i] = term
+            truncateds[i] = trunc
+            if term or trunc:
+                if term and self.capture_finish_replay:
+                    info["replay"] = w.export_replay()
+                reset_indices.append(i)
+            infos.append(info)
+
+        # Auto-reset done environments in parallel
+        for i in reset_indices:
+            self._workers[i].send_reset()
+        for i in reset_indices:
+            obs_list[i] = self._workers[i].recv_reset()
+
+        return np.stack(obs_list, axis=0), rewards, terminateds, truncateds, infos
+
+    def export_replay(self, env_idx: int) -> str:
+        return self._workers[env_idx].export_replay()
+
+    def close(self) -> None:
+        for w in self._workers:
+            w.close()
