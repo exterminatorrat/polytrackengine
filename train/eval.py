@@ -15,15 +15,32 @@ def evaluate_checkpoint(
     replay_out: str | Path | None = None,
     substeps: int | None = None,
     max_frames: int | None = None,
+    wall_impulse_threshold: float | None = None,
+    no_wall_kill: bool = False,
 ) -> dict[str, object]:
     ckpt = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
     cfg = ckpt.get("config", {})
     hidden_dim = int(cfg.get("hidden_dim", 256))
+    use_layer_norm = bool(cfg.get("use_layer_norm", False))
+    activation = str(cfg.get("activation", "tanh"))
     resolved_track = track_path or cfg.get("track")
     resolved_substeps = substeps or int(cfg.get("substeps", 50))
     resolved_max_frames = max_frames or int(cfg.get("max_frames", 60000))
+    if no_wall_kill:
+        resolved_wall_thresh: float | None = None
+    elif wall_impulse_threshold is not None:
+        resolved_wall_thresh = wall_impulse_threshold
+    else:
+        cfg_thresh = cfg.get("wall_impulse_threshold", 20.0)
+        resolved_wall_thresh = float(cfg_thresh) if cfg_thresh is not None else 20.0
 
-    model = ActorCritic(OBS_DIM, NUM_ACTIONS, hidden_dim=hidden_dim)
+    model = ActorCritic(
+        OBS_DIM,
+        NUM_ACTIONS,
+        hidden_dim=hidden_dim,
+        use_layer_norm=use_layer_norm,
+        activation=activation,
+    )
     model.load_state_dict(ckpt["model_state_dict"])
     model.eval()
 
@@ -34,7 +51,7 @@ def evaluate_checkpoint(
         track_path=resolved_track,
         substeps=resolved_substeps,
         max_frames=resolved_max_frames,
-        wall_impulse_threshold=None,
+        wall_impulse_threshold=resolved_wall_thresh,
     )
     try:
         raw_obs, _ = env.reset()
@@ -82,9 +99,15 @@ def main() -> None:
     p.add_argument("checkpoint", help="Path to .pt checkpoint")
     p.add_argument("--track", default=None)
     p.add_argument("--replay-out", default=None)
+    p.add_argument("--no-wall-kill", action="store_true", help="Disable border-hit insta-death during eval")
     args = p.parse_args()
 
-    res = evaluate_checkpoint(args.checkpoint, track_path=args.track, replay_out=args.replay_out)
+    res = evaluate_checkpoint(
+        args.checkpoint,
+        track_path=args.track,
+        replay_out=args.replay_out,
+        no_wall_kill=args.no_wall_kill,
+    )
     fin = f"{res['finish_frames'] / 1000:.3f}s" if res["finish_frames"] is not None else "DNF"
     print(
         f"Eval: finish={fin} | max_prog={res['max_progress_m']:.1f}m | "

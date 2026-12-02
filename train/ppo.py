@@ -41,7 +41,13 @@ class PPOConfig:
     device: str = "cpu"
     resume: str | None = None
     save_every: int = 10
-    wall_impulse_threshold: float | None = 500.0
+    wall_impulse_threshold: float | None = 20.0
+    use_layer_norm: bool = False
+    activation: str = "tanh"
+    target_kl: float | None = 0.03
+    clip_vloss: bool = True
+    prefix_prob: float = 0.5
+    prefix_prob_end: float = 0.1
 
 
 def _resolve_device(device_str: str) -> torch.device:
@@ -63,6 +69,7 @@ def save_checkpoint(
     model: ActorCritic,
     optimizer: torch.optim.Optimizer,
     obs_rms: RunningMeanStd,
+    ret_rms: RunningMeanStd,
     global_step: int,
     best_finish_frames: int | None,
     best_progress_m: float,
@@ -74,6 +81,7 @@ def save_checkpoint(
             "model_state_dict": model.state_dict(),
             "optimizer_state_dict": optimizer.state_dict(),
             "obs_rms": obs_rms.state_dict(),
+            "ret_rms": ret_rms.state_dict(),
             "global_step": global_step,
             "best_finish_frames": best_finish_frames,
             "best_progress_m": best_progress_m,
@@ -96,9 +104,16 @@ def train_ppo(cfg: PPOConfig) -> dict[str, object]:
     replay_dir.mkdir(parents=True, exist_ok=True)
     metrics_path = run_dir / "metrics.jsonl"
 
-    model = ActorCritic(OBS_DIM, NUM_ACTIONS, hidden_dim=cfg.hidden_dim).to(device)
+    model = ActorCritic(
+        OBS_DIM,
+        NUM_ACTIONS,
+        hidden_dim=cfg.hidden_dim,
+        use_layer_norm=cfg.use_layer_norm,
+        activation=cfg.activation,
+    ).to(device)
     optimizer = torch.optim.Adam(model.parameters(), lr=cfg.lr, eps=1e-5)
     obs_rms = RunningMeanStd((OBS_DIM,))
+    ret_rms = RunningMeanStd(())
 
     global_step = 0
     best_finish_frames: int | None = None
@@ -109,6 +124,8 @@ def train_ppo(cfg: PPOConfig) -> dict[str, object]:
         model.load_state_dict(ckpt["model_state_dict"])
         optimizer.load_state_dict(ckpt["optimizer_state_dict"])
         obs_rms.load_state_dict(ckpt["obs_rms"])
+        if "ret_rms" in ckpt:
+            ret_rms.load_state_dict(ckpt["ret_rms"])
         global_step = int(ckpt.get("global_step", 0))
         best_finish_frames = ckpt.get("best_finish_frames", None)
         best_progress_m = float(ckpt.get("best_progress_m", 0.0))
@@ -143,9 +160,30 @@ def train_ppo(cfg: PPOConfig) -> dict[str, object]:
     next_done = torch.zeros(cfg.num_envs, device=device)
 
     ep_returns = np.zeros(cfg.num_envs, dtype=np.float64)
+    discounted_return = np.zeros(cfg.num_envs, dtype=np.float64)
+    env_actions: list[list[int]] = [[] for _ in range(cfg.num_envs)]
+    best_full_actions: list[int] = []
+    best_full_progress_m = best_progress_m
     total_finishes = 0
+    prefix_finishes = 0
     saved_best_progress_m = best_progress_m
     t_start = time.perf_counter()
+
+    def _sample_prefix(_env_idx: int) -> list[int] | None:
+        if len(best_full_actions) < 10:
+            return None
+        if total_finishes >= 10:
+            cur_prob = cfg.prefix_prob_end
+        else:
+            cur_prob = cfg.prefix_prob - (cfg.prefix_prob - cfg.prefix_prob_end) * (
+                total_finishes / 10.0
+            )
+        if np.random.random() >= cur_prob:
+            return None
+        lo = max(1, int(0.20 * len(best_full_actions)))
+        hi = max(lo, int(0.85 * len(best_full_actions)))
+        k = int(np.random.randint(lo, hi + 1))
+        return best_full_actions[:k]
 
     try:
         for update in range(1, num_updates + 1):
@@ -169,48 +207,73 @@ def train_ppo(cfg: PPOConfig) -> dict[str, object]:
                 act_buf[step] = action
                 logp_buf[step] = logprob
 
-                raw_obs, rewards, terms, truncs, infos = vec.step(action.cpu().numpy())
+                act_np = action.cpu().numpy()
+                for i in range(cfg.num_envs):
+                    if not vec.is_prefix[i]:
+                        env_actions[i].append(int(act_np[i]))
+
+                raw_obs, rewards, terms, truncs, infos = vec.step(
+                    act_np, prefix_sampler=_sample_prefix
+                )
                 obs_rms.update(raw_obs)
-                rew_buf[step] = torch.as_tensor(rewards, device=device)
                 dones = np.logical_or(terms, truncs)
+                discounted_return = discounted_return * cfg.gamma * (1.0 - dones) + rewards
+                ret_rms.update(discounted_return)
+                norm_rewards = np.clip(
+                    rewards / np.sqrt(ret_rms.var + 1e-8), -10.0, 10.0
+                ).astype(np.float32)
+                rew_buf[step] = torch.as_tensor(norm_rewards, device=device)
                 next_done = torch.as_tensor(dones.astype(np.float32), device=device)
                 next_obs = torch.as_tensor(obs_rms.normalize(raw_obs), device=device)
 
                 ep_returns += rewards
                 for i in range(cfg.num_envs):
                     info = infos[i]
+                    is_pref = bool(info.get("is_prefix", False))
                     prog = float(info["max_progress_m"])
-                    best_progress_m = max(best_progress_m, prog)
+                    if not is_pref:
+                        best_progress_m = max(best_progress_m, prog)
                     if dones[i]:
                         recent_ep_returns.append(float(ep_returns[i]))
                         recent_max_prog.append(prog)
                         recent_cps.append(int(info["checkpoint"]))
                         ep_returns[i] = 0.0
 
-                        if info["has_finished"] and info["finish_frames"] is not None:
-                            update_finishes += 1
-                            total_finishes += 1
-                            ff = int(info["finish_frames"])
-                            if best_finish_frames is None or ff < best_finish_frames:
-                                best_finish_frames = ff
-                                replay_str = info.get("replay", "")
-                                if replay_str:
-                                    rpath = replay_dir / f"pb_{ff / 1000:.3f}s_step{global_step}.replay"
-                                    rpath.write_text(replay_str, encoding="utf-8")
-                                save_checkpoint(
-                                    run_dir / "best_model.pt",
-                                    model,
-                                    optimizer,
-                                    obs_rms,
-                                    global_step,
-                                    best_finish_frames,
-                                    best_progress_m,
-                                    cfg,
-                                )
-                                print(
-                                    f"  ★ NEW PB FINISH: {ff / 1000:.3f}s @ step {global_step:,} "
-                                    f"(saved replay + best_model.pt)"
-                                )
+                        if not is_pref:
+                            if prog > best_full_progress_m:
+                                best_full_progress_m = prog
+                                best_full_actions = list(env_actions[i])
+
+                            if info["has_finished"] and info["finish_frames"] is not None:
+                                update_finishes += 1
+                                total_finishes += 1
+                                ff = int(info["finish_frames"])
+                                if best_finish_frames is None or ff < best_finish_frames:
+                                    best_finish_frames = ff
+                                    best_full_actions = list(env_actions[i])
+                                    replay_str = info.get("replay", "")
+                                    if replay_str:
+                                        rpath = replay_dir / f"pb_{ff / 1000:.3f}s_step{global_step}.replay"
+                                        rpath.write_text(replay_str, encoding="utf-8")
+                                    save_checkpoint(
+                                        run_dir / "best_model.pt",
+                                        model,
+                                        optimizer,
+                                        obs_rms,
+                                        ret_rms,
+                                        global_step,
+                                        best_finish_frames,
+                                        best_progress_m,
+                                        cfg,
+                                    )
+                                    print(
+                                        f"  ★ NEW PB FINISH: {ff / 1000:.3f}s @ step {global_step:,} "
+                                        f"(saved replay + best_model.pt)"
+                                    )
+                        elif info["has_finished"]:
+                            prefix_finishes += 1
+
+                        env_actions[i] = []
 
             # GAE advantage estimation
             with torch.no_grad():
@@ -234,6 +297,7 @@ def train_ppo(cfg: PPOConfig) -> dict[str, object]:
             b_act = act_buf.reshape(-1)
             b_adv = advantages.reshape(-1)
             b_ret = returns.reshape(-1)
+            b_val = val_buf.reshape(-1)
 
             b_inds = np.arange(batch_size)
             last_entropy = 0.0
@@ -260,7 +324,16 @@ def train_ppo(cfg: PPOConfig) -> dict[str, object]:
                     pg_loss2 = -mb_adv * torch.clamp(ratio, 1.0 - cfg.clip_coef, 1.0 + cfg.clip_coef)
                     pg_loss = torch.max(pg_loss1, pg_loss2).mean()
 
-                    v_loss = 0.5 * ((newvalue - b_ret[mb_inds]) ** 2).mean()
+                    if cfg.clip_vloss:
+                        v_loss_unclipped = (newvalue - b_ret[mb_inds]) ** 2
+                        v_clipped = b_val[mb_inds] + torch.clamp(
+                            newvalue - b_val[mb_inds], -cfg.clip_coef, cfg.clip_coef
+                        )
+                        v_loss_clipped = (v_clipped - b_ret[mb_inds]) ** 2
+                        v_loss = 0.5 * torch.max(v_loss_unclipped, v_loss_clipped).mean()
+                    else:
+                        v_loss = 0.5 * ((newvalue - b_ret[mb_inds]) ** 2).mean()
+
                     ent_loss = entropy.mean()
                     loss = pg_loss - cur_ent_coef * ent_loss + cfg.vf_coef * v_loss
 
@@ -271,6 +344,9 @@ def train_ppo(cfg: PPOConfig) -> dict[str, object]:
 
                     last_entropy = float(ent_loss.item())
                     last_vloss = float(v_loss.item())
+
+                if cfg.target_kl is not None and cfg.target_kl > 0 and last_kl > cfg.target_kl:
+                    break
 
             elapsed = time.perf_counter() - t_start
             sps = global_step / max(elapsed, 1e-6)
@@ -288,6 +364,7 @@ def train_ppo(cfg: PPOConfig) -> dict[str, object]:
                 "max_cp": max_cp,
                 "update_finishes": update_finishes,
                 "total_finishes": total_finishes,
+                "prefix_finishes": prefix_finishes,
                 "best_finish_s": None if best_finish_frames is None else round(best_finish_frames / 1000, 3),
                 "entropy": round(last_entropy, 3),
                 "kl": round(last_kl, 4),
@@ -301,7 +378,8 @@ def train_ppo(cfg: PPOConfig) -> dict[str, object]:
                 print(
                     f"[upd {update:4d}/{num_updates}] step={global_step:7,d} | sps={sps:6.0f} | "
                     f"ret={mean_ret:7.1f} | prog={mean_prog:6.1f}m (best {best_progress_m:6.1f}m) | "
-                    f"cp={max_cp} | fin={total_finishes} (PB {pb_str}) | ent={last_entropy:.2f}"
+                    f"cp={max_cp} | fin={total_finishes}(+{prefix_finishes}p) (PB {pb_str}) | "
+                    f"ent={last_entropy:.2f} | kl={last_kl:.4f} | vloss={last_vloss:.3f}"
                 )
 
             if best_finish_frames is None and best_progress_m > saved_best_progress_m:
@@ -311,6 +389,7 @@ def train_ppo(cfg: PPOConfig) -> dict[str, object]:
                     model,
                     optimizer,
                     obs_rms,
+                    ret_rms,
                     global_step,
                     best_finish_frames,
                     best_progress_m,
@@ -323,6 +402,7 @@ def train_ppo(cfg: PPOConfig) -> dict[str, object]:
                     model,
                     optimizer,
                     obs_rms,
+                    ret_rms,
                     global_step,
                     best_finish_frames,
                     best_progress_m,
@@ -360,9 +440,19 @@ def parse_args() -> PPOConfig:
     p.add_argument("--device", default="cpu", choices=["cpu", "mps", "auto"])
     p.add_argument("--resume", default=None)
     p.add_argument("--save-every", type=int, default=10)
-    p.add_argument("--wall-impulse-threshold", type=float, default=500.0)
+    p.add_argument("--wall-impulse-threshold", type=float, default=20.0)
+    p.add_argument("--use-layer-norm", action="store_true")
+    p.add_argument("--activation", default="tanh", choices=["tanh", "silu"])
+    p.add_argument("--target-kl", type=float, default=0.03)
+    p.add_argument("--no-clip-vloss", action="store_true")
+    p.add_argument("--prefix-prob", type=float, default=0.5)
+    p.add_argument("--prefix-prob-end", type=float, default=0.1)
     args = p.parse_args()
-    return PPOConfig(**vars(args))
+    d = vars(args)
+    d["clip_vloss"] = not d.pop("no_clip_vloss")
+    if d["target_kl"] <= 0:
+        d["target_kl"] = None
+    return PPOConfig(**d)
 
 
 if __name__ == "__main__":

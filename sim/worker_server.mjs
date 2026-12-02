@@ -78,6 +78,7 @@ let prevProgress = 0;
 let maxProgress = 0;
 let prevCheckpoint = 0;
 let noProgressFrames = 0;
+let isPrefixEpisode = false;
 
 const obsBuf = new Float32Array(OBS_DIM);
 const stepRespBuf = Buffer.allocUnsafe(STEP_RESPONSE_BYTES);
@@ -161,6 +162,7 @@ function doReset() {
   maxProgress = 0;
   prevCheckpoint = 0;
   noProgressFrames = 0;
+  isPrefixEpisode = false;
 
   // Step 1 idle frame so we get valid initial physics state (wheel contacts, etc.)
   const state = sim.step(carId, ACTIONS[0], 1);
@@ -172,6 +174,66 @@ function doReset() {
   prevPos = { ...state.position };
 
   fillObs(state, proj, 0, 0, resetRespF32);
+  process.stdout.write(resetRespBuf);
+}
+
+function doResetPrefix(substeps, actionIds) {
+  sim.resetCar(carId);
+  recorder = new ReplayRecorder();
+  prevAction = ACTIONS[0];
+  prevPos = { ...track.startTransform.position };
+  centerlineIdx = 0;
+  prevProgress = 0;
+  maxProgress = 0;
+  prevCheckpoint = 0;
+  noProgressFrames = 0;
+  isPrefixEpisode = true;
+
+  let state = sim.step(carId, ACTIONS[0], 1);
+  recorder.recordFrame(ACTIONS[0]);
+  let proj = centerline.project(state.position.x, state.position.y, state.position.z, 0);
+  centerlineIdx = proj.index;
+  prevProgress = proj.progressMeters;
+  maxProgress = proj.progressMeters;
+  prevPos = { ...state.position };
+
+  let dtSec = 0;
+  let lastMaxImpulse = 0;
+  for (let i = 0; i < actionIds.length; i++) {
+    const ctrl = ACTIONS[actionIds[i]] || ACTIONS[0];
+    prevPos = { ...state.position };
+    state = sim.step(carId, ctrl, substeps, MAX_FRAMES);
+    const actualTicks = state.actualTicks;
+    lastMaxImpulse = state.maxImpulse;
+    dtSec = actualTicks / 1000.0;
+    for (let s = 0; s < actualTicks; s++) {
+      recorder.recordFrame(ctrl);
+    }
+
+    proj = centerline.project(
+      state.position.x,
+      state.position.y,
+      state.position.z,
+      centerlineIdx
+    );
+    centerlineIdx = proj.index;
+    if (proj.progressMeters > maxProgress + 0.5) {
+      maxProgress = proj.progressMeters;
+      noProgressFrames = 0;
+    } else {
+      noProgressFrames += actualTicks;
+    }
+    prevCheckpoint = state.nextCheckpointIndex;
+    prevAction = ctrl;
+    prevProgress = proj.progressMeters;
+
+    if (state.hasFinished || state.frames >= MAX_FRAMES) {
+      break;
+    }
+  }
+
+  fillObs(state, proj, dtSec, lastMaxImpulse, resetRespF32);
+  prevPos = { ...state.position };
   process.stdout.write(resetRespBuf);
 }
 
@@ -224,7 +286,7 @@ function doStep(actionId, substeps) {
   let terminated = false;
   let truncated = false;
   const nearWallOrFlipped =
-    minHorizRay < 3.0 || proj.distToCenter > 4.5 || upY < 0.3;
+    minHorizRay < 3.5 || proj.distToCenter > 3.5 || upY < 0.5 || maxImpulse >= 150.0;
   const wallHit =
     WALL_IMPULSE_THRESHOLD !== null &&
     Number.isFinite(WALL_IMPULSE_THRESHOLD) &&
@@ -262,7 +324,10 @@ function doStep(actionId, substeps) {
   stepRespDV.setFloat32(metaOff + 20, maxProgress, true);
   stepRespDV.setInt32(metaOff + 24, state.nextCheckpointIndex, true);
   const flags =
-    (terminated ? 1 : 0) | (truncated ? 2 : 0) | (state.hasFinished ? 4 : 0);
+    (terminated ? 1 : 0) |
+    (truncated ? 2 : 0) |
+    (state.hasFinished ? 4 : 0) |
+    (isPrefixEpisode ? 8 : 0);
   stepRespDV.setUint32(metaOff + 28, flags, true);
 
   process.stdout.write(stepRespBuf);
@@ -276,20 +341,30 @@ function doExportReplay() {
   process.stdout.write(Buffer.concat([header, payload]));
 }
 
-// Binary command loop: 4-byte fixed requests on stdin
+// Binary command loop: 4-byte fixed requests on stdin (CMD_RESET_PREFIX has variable payload)
 let pending = Buffer.alloc(0);
 process.stdin.on("data", (chunk) => {
   pending = pending.length === 0 ? chunk : Buffer.concat([pending, chunk]);
   while (pending.length >= 4) {
     const cmd = pending[0];
     const arg = pending[1];
-    const substeps = pending.readUInt16LE(2);
-    pending = pending.subarray(4);
+    const val16 = pending.readUInt16LE(2);
 
+    if (cmd === 5) {
+      const needed = 4 + 2 + val16;
+      if (pending.length < needed) break;
+      const substeps = pending.readUInt16LE(4);
+      const actions = pending.subarray(6, needed);
+      pending = pending.subarray(needed);
+      doResetPrefix(substeps || 50, actions);
+      continue;
+    }
+
+    pending = pending.subarray(4);
     if (cmd === 1) {
       doReset();
     } else if (cmd === 2) {
-      doStep(arg, substeps || 50);
+      doStep(arg, val16 || 50);
     } else if (cmd === 3) {
       doExportReplay();
     } else if (cmd === 4) {
