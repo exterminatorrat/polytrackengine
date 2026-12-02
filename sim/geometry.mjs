@@ -591,6 +591,51 @@ export class TrackCenterline {
   }
 
   /**
+   * Precompute left & right road widths (distance to walls perpendicular to centerline)
+   * at every waypoint using the track raycaster. Called once at startup (~4 ms).
+   */
+  precomputeRoadWidths(raycaster, maxWidth = 30.0) {
+    const n = this.points.length;
+    this.roadWidths = new Float32Array(n * 2);
+    for (let i = 0; i < n; i++) {
+      const i0 = Math.max(0, i - 1);
+      const i1 = Math.min(n - 1, i + 1);
+      const p = this.points[i];
+      const p0 = this.points[i0];
+      const p1 = this.points[i1];
+      const tx = p1[0] - p0[0];
+      const tz = p1[2] - p0[2];
+      const tMag = Math.hypot(tx, tz) || 1;
+      // Horizontal left/right unit normals in XZ plane
+      const lx = -tz / tMag;
+      const lz = tx / tMag;
+      const leftDist = raycaster.raycast(p[0], p[1] + 0.6, p[2], lx, 0, lz, maxWidth);
+      const rightDist = raycaster.raycast(p[0], p[1] + 0.6, p[2], -lx, 0, -lz, maxWidth);
+      this.roadWidths[i * 2] = leftDist;
+      this.roadWidths[i * 2 + 1] = rightDist;
+    }
+  }
+
+  /**
+   * Sample precomputed [leftWidth, rightWidth] pairs at `distancesMeters` ahead.
+   */
+  getLookaheadRoadWidths(currentIndex, distancesMeters) {
+    const n = this.points.length;
+    const out = new Float32Array(distancesMeters.length * 2);
+    if (!this.roadWidths) {
+      out.fill(6.0);
+      return out;
+    }
+    for (let k = 0; k < distancesMeters.length; k++) {
+      const stepsAhead = Math.round(distancesMeters[k] / this.spacing);
+      const targetIdx = Math.min(n - 1, currentIndex + stepsAhead);
+      out[k * 2] = this.roadWidths[targetIdx * 2];
+      out[k * 2 + 1] = this.roadWidths[targetIdx * 2 + 1];
+    }
+    return out;
+  }
+
+  /**
    * Sample lookahead waypoints at `distancesMeters` ahead of `currentIndex`,
    * transformed into the car's local coordinate frame.
    */
