@@ -251,6 +251,7 @@ class PolyTrackVecEnv:
         time_penalty: float = 1.0,
         finish_time_bonus: float = 10.0,
         speed_bonus: float = 0.0,
+        fixed_prefix_toggles: tuple[dict[str, list[int]], int] | None = None,
     ):
         self.num_envs = int(num_envs)
         self.track_path = Path(track_path)
@@ -261,6 +262,7 @@ class PolyTrackVecEnv:
         self.time_penalty = float(time_penalty)
         self.finish_time_bonus = float(finish_time_bonus)
         self.speed_bonus = float(speed_bonus)
+        self.fixed_prefix_toggles = fixed_prefix_toggles
 
         self.single_observation_space = spaces.Box(
             low=-np.inf, high=np.inf, shape=(OBS_DIM,), dtype=np.float32
@@ -282,7 +284,11 @@ class PolyTrackVecEnv:
     def reset(self) -> np.ndarray:
         self.is_prefix.fill(False)
         for w in self._workers:
-            w.send_reset()
+            if self.fixed_prefix_toggles is not None:
+                toggles, until_frame = self.fixed_prefix_toggles
+                w.send_reset_toggles(toggles, until_frame)
+            else:
+                w.send_reset()
         obs = np.stack([w.recv_reset() for w in self._workers], axis=0)
         return obs
 
@@ -323,6 +329,11 @@ class PolyTrackVecEnv:
 
         # Auto-reset done environments in parallel (with optional prefix curriculum)
         for i in reset_indices:
+            if self.fixed_prefix_toggles is not None:
+                toggles, until_frame = self.fixed_prefix_toggles
+                self._workers[i].send_reset_toggles(toggles, until_frame)
+                self.is_prefix[i] = False
+                continue
             prefix_actions = prefix_sampler(i) if prefix_sampler is not None else None
             if prefix_actions is not None and len(prefix_actions) > 0:
                 self._workers[i].send_reset_prefix(prefix_actions, self.substeps)

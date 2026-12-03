@@ -454,6 +454,7 @@ def bruteforce_replay(
     policy_path: str | Path | None = None,
     policy_rollouts: int = 3,
     coord_passes: int = 0,
+    repair_iters: int = 0,
 ) -> dict[str, Any]:
     """Run multi-core segment-by-segment beam search + full-track 1ms polish on a replay."""
     num_workers = max(1, int(workers))
@@ -628,13 +629,14 @@ def bruteforce_replay(
             propagated_payloads: list[dict[str, list[int]]] = []
             for c in seg_beam:
                 delta_t = c.seg_frame - c.baseline_cp_frame
-                prop = _propagate_downstream(
-                    c.toggles,
-                    cut_frame=c.cut_frame,
-                    delta_t=delta_t,
-                    max_frame=max_frames,
-                )
-                propagated_payloads.append(prop)
+                for extra_dt in (0, -40, 40) if (not is_finish_seg and delta_t != 0) else (0,):
+                    prop = _propagate_downstream(
+                        c.toggles,
+                        cut_frame=c.cut_frame,
+                        delta_t=delta_t + extra_dt,
+                        max_frame=max_frames,
+                    )
+                    propagated_payloads.append(prop)
 
             verified_beam: list[_BeamCandidate] = []
             for idx_start in range(0, len(propagated_payloads), num_workers):
@@ -701,12 +703,84 @@ def bruteforce_replay(
                                 )
                             )
 
+            # Local Transition Repair: when a segment improved, actively mutate the post-CP
+            # window so faster/different-angle checkpoint arrivals re-stitch into full finishes!
+            if repair_iters > 0 and not is_finish_seg:
+                improved_cands = [c for c in seg_beam if c.seg_frame < c.baseline_cp_frame][:3]
+                repair_batches = math.ceil(repair_iters / num_workers)
+                for c in improved_cands:
+                    delta_t = c.seg_frame - c.baseline_cp_frame
+                    seed_prop = _propagate_downstream(
+                        c.toggles,
+                        cut_frame=c.cut_frame,
+                        delta_t=delta_t,
+                        max_frame=max_frames,
+                    )
+                    rep_parent = seed_prop
+                    rep_best_ff: int | None = None
+                    rep_win_start = max(0, c.seg_frame - 200)
+                    rep_win_end = min(max_frames, best_full_frames + 300)
+                    for _rb in range(repair_batches):
+                        cands_r = [
+                            mutate_segment_toggles(
+                                rep_parent,
+                                win_start=rep_win_start,
+                                win_end=rep_win_end,
+                                max_frame=max_frames,
+                                rng=rng,
+                                fine_only=False,
+                            )
+                            for _ in range(num_workers)
+                        ]
+                        for w, cand in zip(pool, cands_r):
+                            w.send_eval_segment(
+                                cand,
+                                target_cp=-1,
+                                max_frames=best_full_frames + 400,
+                                wall_impulse_threshold=wall_impulse_threshold,
+                            )
+                        res_r = [w.recv() for w in pool]
+                        for cand, r in zip(cands_r, res_r):
+                            if r.get("hasFinished") and r.get("finishFrames") is not None:
+                                ff = int(r["finishFrames"])
+                                if rep_best_ff is None or ff < rep_best_ff:
+                                    rep_best_ff = ff
+                                    rep_parent = cand
+                    if rep_best_ff is not None:
+                        ana = lead.analyze(lead.encode(rep_parent), max_frames=max_frames)
+                        if ana.get("hasFinished") and ana.get("finishFrames") is not None:
+                            ff = int(ana["finishFrames"])
+                            cps = ana["checkpointEvents"]
+                            prop = normalize_toggles(ana["toggles"])
+                            if ff < best_full_frames:
+                                best_full_frames = ff
+                                best_full_toggles = copy.deepcopy(prop)
+                            verified_beam.append(
+                                _BeamCandidate(
+                                    toggles=prop,
+                                    seg_frame=ff,
+                                    seg_speed=float(ana.get("maxSpeedKmh", 0.0)),
+                                    score=float(ff),
+                                    baseline_cp_frame=ff,
+                                    cut_frame=ff,
+                                    checkpoint_events=cps,
+                                    finish_frames=ff,
+                                )
+                            )
+
             if verified_beam:
-                verified_beam.sort(key=lambda c: c.finish_frames or max_frames)
-                current_beam = verified_beam[:beam_w]
+                # Elitism: always retain previous beam elites so beam never regresses
+                combined_beam = verified_beam + current_beam
+                combined_beam.sort(key=lambda c: c.finish_frames or max_frames)
+                current_beam = combined_beam[:beam_w]
             # else: keep previous current_beam so we never lose a finished line
 
             seg_saved = seed_seg_best_frame - best_seg_frame
+            if not is_finish_seg and seg_beam:
+                fastest_seg = min(seg_beam, key=lambda c: c.seg_frame)
+                seg_path = out_p.with_name(f"{out_p.stem}_seg{seg_idx}_{fastest_seg.seg_frame}ms.replay")
+                seg_path.parent.mkdir(parents=True, exist_ok=True)
+                seg_path.write_text(lead.encode(fastest_seg.toggles), encoding="utf-8")
             segment_stats.append(
                 {
                     "segment": seg_label,
@@ -911,6 +985,12 @@ def main() -> None:
         default=0,
         help="Stage 3 deterministic de-chatter + multi-scale coordinate descent passes",
     )
+    p.add_argument(
+        "--repair-iters",
+        type=int,
+        default=0,
+        help="Post-checkpoint transition repair evals per improved segment candidate",
+    )
     args = p.parse_args()
 
     bruteforce_replay(
@@ -928,6 +1008,7 @@ def main() -> None:
         policy_path=args.policy,
         policy_rollouts=args.policy_rollouts,
         coord_passes=args.coord_passes,
+        repair_iters=args.repair_iters,
     )
 
 
