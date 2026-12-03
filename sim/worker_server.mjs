@@ -21,6 +21,7 @@ const FINISH_TIME_BONUS = Number(
   process.argv[6] ?? process.env.POLYTRACK_FINISH_TIME_BONUS ?? 10.0
 );
 const SPEED_BONUS = Number(process.argv[7] ?? process.env.POLYTRACK_SPEED_BONUS ?? 0.0);
+const FULL_THROTTLE_GROUND = process.env.POLYTRACK_FULL_THROTTLE_GROUND === "1";
 
 // 12 discrete actions covering full PolyTrack driving + brake-tap drifting
 const ACTIONS = [
@@ -136,6 +137,7 @@ let totalOffTrackFloorFrames = 0;
 let lastNonZeroSteer = 0;
 let lastNonZeroSteerFrame = -1000;
 let isPrefixEpisode = false;
+let prevGroundedWheels = 4;
 
 const obsBuf = new Float32Array(OBS_DIM);
 const stepRespBuf = Buffer.allocUnsafe(STEP_RESPONSE_BYTES);
@@ -250,6 +252,7 @@ function doReset() {
   lastNonZeroSteer = 0;
   lastNonZeroSteerFrame = -1000;
   isPrefixEpisode = false;
+  prevGroundedWheels = 4;
 
   // Step 1 idle frame so we get valid initial physics state (wheel contacts, etc.)
   const state = sim.step(carId, ACTIONS[0], 1);
@@ -280,6 +283,7 @@ function doResetPrefix(substeps, actionIds) {
   lastNonZeroSteer = 0;
   lastNonZeroSteerFrame = -1000;
   isPrefixEpisode = true;
+  prevGroundedWheels = 4;
 
   let state = sim.step(carId, ACTIONS[0], 1);
   recorder.recordFrame(ACTIONS[0]);
@@ -327,13 +331,17 @@ function doResetPrefix(substeps, actionIds) {
   }
 
   fillObs(state, proj, dtSec, lastMaxImpulse, resetRespF32);
+  prevGroundedWheels = state.wheelContact.filter((w) => w != null).length;
   prevPos = { ...state.position };
   prevQuat = { ...state.quaternion };
   process.stdout.write(resetRespBuf);
 }
 
 function doStep(actionId, substeps) {
-  const ctrl = ACTIONS[actionId] || ACTIONS[0];
+  let ctrl = ACTIONS[actionId] || ACTIONS[0];
+  if (FULL_THROTTLE_GROUND && prevGroundedWheels > 0 && !ctrl.up) {
+    ctrl = { ...ctrl, up: true };
+  }
   const state = sim.step(carId, ctrl, substeps, MAX_FRAMES);
   const actualTicks = state.actualTicks;
   const maxImpulse = state.maxImpulse;
@@ -373,6 +381,7 @@ function doStep(actionId, substeps) {
   for (let w = 0; w < 4; w++) {
     if (state.wheelContact[w] != null) groundedWheels++;
   }
+  prevGroundedWheels = groundedWheels;
   if (SPEED_BONUS > 0.0 && deltaProgress > 0.0) {
     reward += SPEED_BONUS * (state.speedKmh / 100.0) * dtSec;
     reward += 0.4 * (groundedWheels / 4.0) * (state.speedKmh / 100.0) * dtSec;
@@ -407,27 +416,19 @@ function doStep(actionId, substeps) {
     lastNonZeroSteer = curSteer;
     lastNonZeroSteerFrame = state.frames;
   }
-  if (SPEED_BONUS > 0.0 && state.speedKmh > 40.0) {
-    if (!ctrl.up) {
-      // WR discipline: keep W pinned (use W+S+A/D to drift instead of coasting or S-only braking)
-      reward -= 12.0 * dtSec;
-    }
-    if (ctrl.down) {
-      if (groundedWheels === 0) {
-        reward -= 6.0 * dtSec; // unnecessary braking while airborne
-      } else if (headingAlign > 0.92 && minHorizRay > 3.0) {
-        reward -= 10.0 * dtSec; // unnecessary braking on open straights
-      }
-    }
-    if (curDown !== prevDown) {
-      reward -= 0.35; // prefer one clean singular drift or pure grip over chattering S
+  if (SPEED_BONUS > 0.0 && groundedWheels > 0 && state.speedKmh > 40.0) {
+    // Grounded-only WR full-throttle & smoothness (never penalize mid-air S / air-brake!)
+    if (!ctrl.up && state.speedKmh > 60.0) {
+      reward -= 12.0 * dtSec; // force true full-throttle W+D+S drifting instead of W-off coasting!
+    } else if (!ctrl.up && !ctrl.down && headingAlign > 0.90 && minHorizRay > 2.5) {
+      reward -= 4.0 * dtSec;
     }
     if (rapidSteerReversal) {
-      reward -= 0.6; // anti-snaking penalty for A<->D flips within 200ms
+      reward -= 0.15; // gentle grounded anti-snaking without restricting exploration
     } else if (headingAlign > 0.96 && curSteer !== prevSteer) {
-      reward -= 0.08; // smooth straight-line steering
+      reward -= 0.02;
     }
-  } else if ((prevSteer * curSteer < 0) || (headingAlign > 0.96 && curSteer !== prevSteer)) {
+  } else if (groundedWheels > 0 && ((prevSteer * curSteer < 0) || (headingAlign > 0.96 && curSteer !== prevSteer))) {
     reward -= 0.015;
   }
   prevPos = { ...state.position };
@@ -450,7 +451,7 @@ function doStep(actionId, substeps) {
 
   if (state.position.y < offTrackFloorY) {
     totalOffTrackFloorFrames += actualTicks;
-    reward -= 250.0 * dtSec;
+    reward -= 15.0 * dtSec;
   }
 
   const missedCheckpoint =
@@ -470,7 +471,7 @@ function doStep(actionId, substeps) {
     wallHit ||
     state.frames >= MAX_FRAMES ||
     noProgressFrames >= 4000 ||
-    proj.distToCenter > 45.0 ||
+    proj.distToCenter > 85.0 ||
     state.position.y < minWorldY
   ) {
     truncated = true;
@@ -501,7 +502,31 @@ function doStep(actionId, substeps) {
   process.stdout.write(stepRespBuf);
 }
 
+let cachedTogglePrefix = null;
+
 function doResetToggles(toggles, untilFrame) {
+  const target = Math.max(1, Math.min(untilFrame, MAX_FRAMES));
+  const cacheKey = `${target}:${JSON.stringify(toggles)}`;
+  if (cachedTogglePrefix && cachedTogglePrefix.key === cacheKey) {
+    sim.restore(cachedTogglePrefix.snap);
+    recorder = cachedTogglePrefix.recorder.clone();
+    prevAction = { ...cachedTogglePrefix.prevAction };
+    prevPos = { ...cachedTogglePrefix.prevPos };
+    prevQuat = { ...cachedTogglePrefix.prevQuat };
+    centerlineIdx = cachedTogglePrefix.centerlineIdx;
+    prevProgress = cachedTogglePrefix.prevProgress;
+    maxProgress = cachedTogglePrefix.maxProgress;
+    prevCheckpoint = cachedTogglePrefix.prevCheckpoint;
+    noProgressFrames = cachedTogglePrefix.noProgressFrames;
+    totalOffTrackFloorFrames = cachedTogglePrefix.totalOffTrackFloorFrames;
+    lastNonZeroSteer = cachedTogglePrefix.lastNonZeroSteer;
+    lastNonZeroSteerFrame = cachedTogglePrefix.lastNonZeroSteerFrame;
+    isPrefixEpisode = cachedTogglePrefix.isPrefixEpisode;
+    prevGroundedWheels = cachedTogglePrefix.prevGroundedWheels;
+    process.stdout.write(cachedTogglePrefix.obsBuf);
+    return;
+  }
+
   sim.resetCar(carId);
   recorder = new ReplayRecorder();
   prevAction = ACTIONS[0];
@@ -515,9 +540,9 @@ function doResetToggles(toggles, untilFrame) {
   totalOffTrackFloorFrames = 0;
   lastNonZeroSteer = 0;
   lastNonZeroSteerFrame = -1000;
-  isPrefixEpisode = true;
+  isPrefixEpisode = false;
+  prevGroundedWheels = 4;
 
-  const target = Math.max(1, Math.min(untilFrame, MAX_FRAMES));
   let state = null;
   let proj = null;
   let lastMaxImpulse = 0;
@@ -570,12 +595,34 @@ function doResetToggles(toggles, untilFrame) {
     prevCheckpoint = state.nextCheckpointIndex;
     prevAction = ctrl;
     prevProgress = proj.progressMeters;
+    prevGroundedWheels = state.wheelContact.filter(Boolean).length;
     if (state.hasFinished || state.frames >= MAX_FRAMES) break;
   }
 
   fillObs(state, proj, lastDtSec, lastMaxImpulse, resetRespF32);
   prevPos = { ...state.position };
   prevQuat = { ...state.quaternion };
+
+  cachedTogglePrefix = {
+    key: cacheKey,
+    snap: sim.snapshot(),
+    obsBuf: Buffer.from(resetRespBuf),
+    recorder: recorder.clone(),
+    prevAction: { ...prevAction },
+    prevPos: { ...prevPos },
+    prevQuat: { ...prevQuat },
+    centerlineIdx,
+    prevProgress,
+    maxProgress,
+    prevCheckpoint,
+    noProgressFrames,
+    totalOffTrackFloorFrames,
+    lastNonZeroSteer,
+    lastNonZeroSteerFrame,
+    isPrefixEpisode,
+    prevGroundedWheels,
+  };
+
   process.stdout.write(resetRespBuf);
 }
 

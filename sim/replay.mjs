@@ -47,6 +47,16 @@ export class ReplayRecorder {
     this.frames++;
   }
 
+  clone() {
+    const copy = new ReplayRecorder();
+    for (const k of ["up", "right", "down", "left", "reset"]) {
+      copy.toggles[k] = this.toggles[k].slice();
+      copy.prev[k] = this.prev[k];
+    }
+    copy.frames = this.frames;
+    return copy;
+  }
+
   serialize() {
     const parts = [
       encodeToggleArray(this.toggles.up),

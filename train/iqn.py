@@ -14,6 +14,7 @@ from torch import nn
 
 from env import NUM_ACTIONS, OBS_DIM, PolyTrackEnv, PolyTrackVecEnv
 from train.model import RunningMeanStd
+from train.ppo import _decode_replay_toggles
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 _DEFAULT_TRACK = _REPO_ROOT / "vendor/polytrack/0.6.3/tracks/official/summer1.track"
@@ -59,6 +60,12 @@ class IQNConfig:
     reward_scale: float = 0.05
     prefix_prob: float = 0.5
     prefix_prob_end: float = 0.1
+    prefix_replay: str | None = None
+    prefix_until_frame: int = 0
+    seed_replays: str | None = None
+    seed_copies: int = 20
+    warmstart_steps: int = 1000
+    warmstart_margin: float = 0.8
 
 
 def _resolve_device(device_str: str) -> torch.device:
@@ -275,6 +282,20 @@ class ReplayBuffer:
             elif len(q) == self.n_step:
                 self._emit_nstep(q)
 
+    def add_episode(
+        self, transitions: list[tuple[np.ndarray, int, float, np.ndarray, bool]]
+    ) -> None:
+        q: deque[tuple[np.ndarray, int, float, np.ndarray, bool]] = deque()
+        for obs, act, rew, next_obs, done in transitions:
+            q.append((obs.copy(), int(act), float(rew), next_obs.copy(), bool(done)))
+            if bool(done):
+                while q:
+                    self._emit_nstep(q)
+            elif len(q) == self.n_step:
+                self._emit_nstep(q)
+        while q:
+            self._emit_nstep(q)
+
     def sample(
         self, batch_size: int, obs_rms: RunningMeanStd, device: torch.device
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
@@ -382,6 +403,15 @@ def train_iqn(cfg: IQNConfig) -> dict[str, object]:
             f"best_progress={best_progress_m:.1f}m, best_finish={best_finish_frames}"
         )
 
+    fixed_prefix: tuple[dict[str, list[int]], int] | None = None
+    if cfg.prefix_replay and cfg.prefix_until_frame > 0:
+        r_str = Path(cfg.prefix_replay).read_text(encoding="utf-8").strip()
+        fixed_prefix = (_decode_replay_toggles(r_str), int(cfg.prefix_until_frame))
+        print(
+            f"Fixed 1ms TAS prefix loaded for IQN: {cfg.prefix_replay} "
+            f"(frames 0..{cfg.prefix_until_frame}ms)"
+        )
+
     vec = PolyTrackVecEnv(
         num_envs=cfg.num_envs,
         track_path=cfg.track,
@@ -392,6 +422,7 @@ def train_iqn(cfg: IQNConfig) -> dict[str, object]:
         time_penalty=cfg.time_penalty,
         finish_time_bonus=cfg.finish_time_bonus,
         speed_bonus=cfg.speed_bonus,
+        fixed_prefix_toggles=fixed_prefix,
     )
 
     raw_obs = vec.reset()
@@ -401,6 +432,131 @@ def train_iqn(cfg: IQNConfig) -> dict[str, object]:
     env_actions: list[list[int]] = [[] for _ in range(cfg.num_envs)]
     best_full_actions: list[int] = []
     best_full_progress_m = best_progress_m
+
+    if cfg.seed_replays and not cfg.resume:
+        from train.bc_pretrain import _action_at_frame, _majority_action
+
+        seed_paths = [Path(s.strip()) for s in cfg.seed_replays.split(",") if s.strip()]
+        seed_env = PolyTrackEnv(
+            track_path=cfg.track,
+            substeps=1,
+            max_frames=cfg.max_frames,
+            wall_impulse_threshold=cfg.wall_impulse_threshold,
+            time_penalty=cfg.time_penalty,
+            finish_time_bonus=cfg.finish_time_bonus,
+            speed_bonus=cfg.speed_bonus,
+        )
+        try:
+            total_seed_trans = 0
+            for sp in seed_paths:
+                toggles = _decode_replay_toggles(sp.read_text(encoding="utf-8").strip())
+                obs_cur, _ = seed_env.reset()
+                if cfg.prefix_until_frame > 0:
+                    for f in range(cfg.prefix_until_frame):
+                        obs_cur, _, term, trunc, _ = seed_env.step(_action_at_frame(toggles, f))
+                        if term or trunc:
+                            break
+                ep_trans: list[tuple[np.ndarray, int, float, np.ndarray, bool]] = []
+                ep_acts: list[int] = []
+                f_cur = max(0, int(cfg.prefix_until_frame))
+                fin_frames = None
+                while f_cur < cfg.max_frames:
+                    start_obs = obs_cur.copy()
+                    maj_act = _majority_action(toggles, f_cur, cfg.substeps)
+                    rew_sum = 0.0
+                    done_step = False
+                    for _ in range(cfg.substeps):
+                        a1 = _action_at_frame(toggles, f_cur)
+                        obs_cur, r1, term, trunc, info1 = seed_env.step(a1)
+                        rew_sum += float(r1)
+                        f_cur += 1
+                        if term or trunc:
+                            done_step = True
+                            if info1.get("has_finished"):
+                                fin_frames = info1.get("finish_frames")
+                            break
+                    ep_trans.append(
+                        (start_obs, maj_act, rew_sum * cfg.reward_scale, obs_cur.copy(), done_step)
+                    )
+                    ep_acts.append(maj_act)
+                    if done_step:
+                        break
+                if ep_trans:
+                    obs_arr = np.stack([t[0] for t in ep_trans], axis=0)
+                    obs_rms.update(obs_arr)
+                    for _ in range(max(1, int(cfg.seed_copies))):
+                        replay_buffer.add_episode(ep_trans)
+                    total_seed_trans += len(ep_trans) * max(1, int(cfg.seed_copies))
+                    if not best_full_actions:
+                        best_full_actions = ep_acts
+                    fin_str = f"{fin_frames / 1000:.3f}s" if fin_frames else "DNF"
+                    print(
+                        f"  Seeded IQN buffer from {sp.name}: {len(ep_trans)} steps "
+                        f"({fin_str}) x {cfg.seed_copies} copies"
+                    )
+        finally:
+            seed_env.close()
+
+        if cfg.warmstart_steps > 0 and len(replay_buffer) >= cfg.batch_size:
+            ws_losses: list[float] = []
+            for ws in range(cfg.warmstart_steps):
+                obs_b, act_b, rew_b, next_obs_b, done_b, gamma_b = replay_buffer.sample(
+                    cfg.batch_size, obs_rms, device
+                )
+                with torch.no_grad():
+                    next_q_online = online_net.q_values(
+                        next_obs_b,
+                        num_quantiles=cfg.num_eval_quantiles,
+                        tau_min=cfg.risk_tau_min,
+                        tau_max=cfg.risk_tau_max,
+                    )
+                    next_actions = next_q_online.argmax(dim=-1)
+                    target_q, _ = target_net(
+                        next_obs_b, num_quantiles=cfg.num_target_quantiles
+                    )
+                    target_z = target_q.gather(
+                        2,
+                        next_actions.view(cfg.batch_size, 1, 1).expand(
+                            cfg.batch_size, cfg.num_target_quantiles, 1
+                        ),
+                    ).squeeze(2)
+                    targets = rew_b.unsqueeze(1) + (
+                        1.0 - done_b.unsqueeze(1)
+                    ) * gamma_b.unsqueeze(1) * target_z
+
+                pred_all, tau = online_net(obs_b, num_quantiles=cfg.num_quantiles)
+                pred_z = pred_all.gather(
+                    2,
+                    act_b.view(cfg.batch_size, 1, 1).expand(
+                        cfg.batch_size, cfg.num_quantiles, 1
+                    ),
+                ).squeeze(2)
+                td_loss = quantile_huber_loss(pred_z, targets, tau, kappa=cfg.kappa)
+
+                # DQfD large-margin supervised loss so greedy policy immediately finishes
+                q_mean = pred_all.mean(dim=1)  # [B, A]
+                margin = torch.full_like(q_mean, cfg.warmstart_margin)
+                margin.scatter_(1, act_b.unsqueeze(1), 0.0)
+                q_demo = q_mean.gather(1, act_b.unsqueeze(1)).squeeze(1)
+                margin_loss = ((q_mean + margin).max(dim=1).values - q_demo).mean()
+
+                loss = td_loss + margin_loss
+                optimizer.zero_grad()
+                loss.backward()
+                nn.utils.clip_grad_norm_(online_net.parameters(), cfg.max_grad_norm)
+                optimizer.step()
+                ws_losses.append(float(loss.item()))
+
+                if (ws + 1) % 20 == 0:
+                    with torch.no_grad():
+                        for p, tp in zip(online_net.parameters(), target_net.parameters()):
+                            tp.data.mul_(0.95).add_(p.data, alpha=0.05)
+
+            target_net.load_state_dict(online_net.state_dict())
+            print(
+                f"  IQN warmstart done ({cfg.warmstart_steps} steps, "
+                f"buf={len(replay_buffer):,}, final_loss={np.mean(ws_losses[-50:]):.4f})"
+            )
     total_finishes = 0
     prefix_finishes = 0
     saved_best_progress_m = best_progress_m
@@ -433,7 +589,7 @@ def train_iqn(cfg: IQNConfig) -> dict[str, object]:
     try:
         while global_step < cfg.total_steps:
             eps = _linear_epsilon(cfg.eps_start, cfg.eps_end, global_step, cfg.eps_decay_steps)
-            if global_step < cfg.learning_starts or np.random.random() < eps:
+            if global_step < cfg.learning_starts and len(replay_buffer) < cfg.batch_size:
                 act_np = np.random.randint(0, NUM_ACTIONS, size=cfg.num_envs, dtype=np.int64)
             else:
                 norm_obs = torch.as_tensor(obs_rms.normalize(raw_obs), device=device)
@@ -445,6 +601,11 @@ def train_iqn(cfg: IQNConfig) -> dict[str, object]:
                         tau_max=cfg.risk_tau_max,
                     )
                 act_np = act_t.cpu().numpy()
+                rand_mask = np.random.random(cfg.num_envs) < eps
+                if np.any(rand_mask):
+                    act_np[rand_mask] = np.random.randint(
+                        0, NUM_ACTIONS, size=int(np.sum(rand_mask)), dtype=np.int64
+                    )
 
             for i in range(cfg.num_envs):
                 if not vec.is_prefix[i]:
@@ -777,6 +938,12 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--reward-scale", type=float, default=0.05)
     p.add_argument("--prefix-prob", type=float, default=0.5)
     p.add_argument("--prefix-prob-end", type=float, default=0.1)
+    p.add_argument("--prefix-replay", default=None)
+    p.add_argument("--prefix-until-frame", type=int, default=0)
+    p.add_argument("--seed-replays", default=None, help="Comma-separated autonomous replays for IQN buffer seeding")
+    p.add_argument("--seed-copies", type=int, default=20)
+    p.add_argument("--warmstart-steps", type=int, default=1000)
+    p.add_argument("--warmstart-margin", type=float, default=0.8)
 
     p.add_argument("--eval-only", default=None, help="Path to IQN checkpoint to evaluate greedily")
     p.add_argument("--replay-out", default=None, help="Output .replay path for --eval-only")

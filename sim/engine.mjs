@@ -464,6 +464,77 @@ export class PolyTrackSim {
     return state;
   }
 
+  /**
+   * Bit-exact full WASM physics heap snapshot (~23 MB, ~6 ms).
+   * Pairs with restore() (~1.5 ms, ~100x faster than replaying prefixes).
+   */
+  snapshot() {
+    return this.mod.HEAPU8.slice();
+  }
+
+  /**
+   * Restore a bit-exact full WASM heap snapshot created by snapshot().
+   */
+  restore(snap) {
+    if (snap.byteLength !== this.mod.HEAPU8.byteLength) {
+      throw new Error(
+        `Snapshot size mismatch: expected ${this.mod.HEAPU8.byteLength}, got ${snap.byteLength}`
+      );
+    }
+    this.mod.HEAPU8.set(snap);
+  }
+
+  /**
+   * Sparse 32-bit word diff against `baseSnap` (~36-80 KB instead of 23 MB),
+   * enabling hundreds of live physics states in RAM for fast beam search / MCTS.
+   */
+  snapshotDelta(baseSnap) {
+    const cur = new Uint32Array(
+      this.mod.HEAPU8.buffer,
+      this.mod.HEAPU8.byteOffset,
+      this.mod.HEAPU8.byteLength >>> 2
+    );
+    const base = new Uint32Array(
+      baseSnap.buffer,
+      baseSnap.byteOffset,
+      baseSnap.byteLength >>> 2
+    );
+    const len = cur.length;
+    let count = 0;
+    for (let i = 0; i < len; i++) {
+      if (cur[i] !== base[i]) count++;
+    }
+    const indices = new Uint32Array(count);
+    const values = new Uint32Array(count);
+    let k = 0;
+    for (let i = 0; i < len; i++) {
+      const v = cur[i];
+      if (v !== base[i]) {
+        indices[k] = i;
+        values[k] = v;
+        k++;
+      }
+    }
+    return { indices, values };
+  }
+
+  /**
+   * Restore a sparse delta snapshot relative to `baseSnap` (~1.5 ms, bit-exact).
+   */
+  restoreDelta(baseSnap, delta) {
+    this.restore(baseSnap);
+    if (!delta || delta.indices.length === 0) return;
+    const cur = new Uint32Array(
+      this.mod.HEAPU8.buffer,
+      this.mod.HEAPU8.byteOffset,
+      this.mod.HEAPU8.byteLength >>> 2
+    );
+    const { indices, values } = delta;
+    for (let k = 0; k < indices.length; k++) {
+      cur[indices[k]] = values[k];
+    }
+  }
+
   dispose() {
     for (const id of Array.from(this.activeCars.keys())) {
       this.deleteCar(id);

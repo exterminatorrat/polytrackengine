@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import time
+import zlib
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -52,6 +54,27 @@ class PPOConfig:
     clip_vloss: bool = True
     prefix_prob: float = 0.5
     prefix_prob_end: float = 0.1
+    prefix_replay: str | None = None
+    prefix_until_frame: int = 0
+    risk_alpha: float = 1.0
+    reward_scale: float = 0.0
+
+
+def _decode_replay_toggles(replay_str: str) -> dict[str, list[int]]:
+    s = replay_str.strip().replace("-", "+").replace("_", "/")
+    pad = (-len(s)) % 4
+    raw = zlib.decompress(base64.b64decode(s + "=" * pad))
+    off = 0
+    toggles: dict[str, list[int]] = {}
+    for ch in ("up", "right", "down", "left", "reset"):
+        length = raw[off] | (raw[off + 1] << 8) | (raw[off + 2] << 16)
+        off += 3
+        frames = []
+        for _ in range(length):
+            frames.append(raw[off] | (raw[off + 1] << 8) | (raw[off + 2] << 16))
+            off += 3
+        toggles[ch] = frames
+    return toggles
 
 
 def _resolve_device(device_str: str) -> torch.device:
@@ -149,6 +172,15 @@ def train_ppo(cfg: PPOConfig) -> dict[str, object]:
             f"(fresh global_step=0, optimizer, schedules)"
         )
 
+    fixed_prefix: tuple[dict[str, list[int]], int] | None = None
+    if cfg.prefix_replay and cfg.prefix_until_frame > 0:
+        r_str = Path(cfg.prefix_replay).read_text(encoding="utf-8").strip()
+        fixed_prefix = (_decode_replay_toggles(r_str), int(cfg.prefix_until_frame))
+        print(
+            f"Fixed 1ms TAS prefix loaded: {cfg.prefix_replay} "
+            f"(replaying frames 0..{cfg.prefix_until_frame}ms before policy control)"
+        )
+
     vec = PolyTrackVecEnv(
         num_envs=cfg.num_envs,
         track_path=cfg.track,
@@ -159,6 +191,7 @@ def train_ppo(cfg: PPOConfig) -> dict[str, object]:
         time_penalty=cfg.time_penalty,
         finish_time_bonus=cfg.finish_time_bonus,
         speed_bonus=cfg.speed_bonus,
+        fixed_prefix_toggles=fixed_prefix,
     )
 
     batch_size = cfg.num_envs * cfg.rollout_steps
@@ -237,9 +270,14 @@ def train_ppo(cfg: PPOConfig) -> dict[str, object]:
                 dones = np.logical_or(terms, truncs)
                 discounted_return = discounted_return * cfg.gamma * (1.0 - dones) + rewards
                 ret_rms.update(discounted_return)
-                norm_rewards = np.clip(
-                    rewards / np.sqrt(ret_rms.var + 1e-8), -10.0, 10.0
-                ).astype(np.float32)
+                if cfg.reward_scale > 0.0:
+                    norm_rewards = np.clip(rewards / cfg.reward_scale, -25.0, 25.0).astype(
+                        np.float32
+                    )
+                else:
+                    norm_rewards = np.clip(
+                        rewards / np.sqrt(ret_rms.var + 1e-8), -10.0, 10.0
+                    ).astype(np.float32)
                 rew_buf[step] = torch.as_tensor(norm_rewards, device=device)
                 next_done = torch.as_tensor(dones.astype(np.float32), device=device)
                 next_obs = torch.as_tensor(obs_rms.normalize(raw_obs), device=device)
@@ -337,6 +375,13 @@ def train_ppo(cfg: PPOConfig) -> dict[str, object]:
 
                     mb_adv = b_adv[mb_inds]
                     mb_adv = (mb_adv - mb_adv.mean()) / (mb_adv.std() + 1e-8)
+                    if cfg.risk_alpha > 1.0:
+                        mb_adv = torch.where(
+                            mb_adv > 0.0,
+                            mb_adv * cfg.risk_alpha,
+                            mb_adv / cfg.risk_alpha,
+                        )
+                        mb_adv = mb_adv - mb_adv.mean()
 
                     pg_loss1 = -mb_adv * ratio
                     pg_loss2 = -mb_adv * torch.clamp(ratio, 1.0 - cfg.clip_coef, 1.0 + cfg.clip_coef)
@@ -469,6 +514,10 @@ def parse_args() -> PPOConfig:
     p.add_argument("--no-clip-vloss", action="store_true")
     p.add_argument("--prefix-prob", type=float, default=0.5)
     p.add_argument("--prefix-prob-end", type=float, default=0.1)
+    p.add_argument("--prefix-replay", default=None)
+    p.add_argument("--prefix-until-frame", type=int, default=0)
+    p.add_argument("--risk-alpha", type=float, default=1.0)
+    p.add_argument("--reward-scale", type=float, default=0.0)
     args = p.parse_args()
     d = vars(args)
     d["clip_vloss"] = not d.pop("no_clip_vloss")

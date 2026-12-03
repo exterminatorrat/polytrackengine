@@ -984,6 +984,55 @@ function buildViewerHtml() {
       return true;
     }
 
+    let lastReplayListSig = "";
+    let pendingReplaysForMenu = null;
+
+    function syncReplayDropdowns(replays) {
+      const activePrimary = data.replayPath;
+      const activeGhost = data.ghostPath || "none";
+      const nextSig = replays.map((r) => r.path).join("|");
+
+      // Never rebuild <select> while the user has a dropdown focused/open (prevents menu closing!)
+      const menuOpen = document.activeElement === primarySel || document.activeElement === ghostSel;
+      if (menuOpen) {
+        pendingReplaysForMenu = replays;
+        return;
+      }
+      pendingReplaysForMenu = null;
+
+      // Skip DOM work completely if the list is identical (prevents 3s UI flashing/reflow!)
+      if (nextSig === lastReplayListSig) {
+        if (primarySel.value !== activePrimary) primarySel.value = activePrimary;
+        if (ghostSel.value !== activeGhost) ghostSel.value = activeGhost;
+        return;
+      }
+      lastReplayListSig = nextSig;
+
+      const frag1 = document.createDocumentFragment();
+      const frag2 = document.createDocumentFragment();
+      const noneOpt = document.createElement("option");
+      noneOpt.value = "none";
+      noneOpt.textContent = "(None)";
+      if (activeGhost === "none") noneOpt.selected = true;
+      frag2.appendChild(noneOpt);
+
+      for (const r of replays) {
+        const opt1 = document.createElement("option");
+        opt1.value = r.path;
+        opt1.textContent = r.path;
+        if (r.path === activePrimary) opt1.selected = true;
+        frag1.appendChild(opt1);
+
+        const opt2 = document.createElement("option");
+        opt2.value = r.path;
+        opt2.textContent = r.path;
+        if (r.path === activeGhost) opt2.selected = true;
+        frag2.appendChild(opt2);
+      }
+      primarySel.replaceChildren(frag1);
+      ghostSel.replaceChildren(frag2);
+    }
+
     async function refreshReplaysList(autoCheck = false) {
       let replays = [];
       try {
@@ -1027,31 +1076,23 @@ function buildViewerHtml() {
         await loadPair(updatedTarget.primary, updatedTarget.ghost);
       }
 
-      const activePrimary = data.replayPath;
-      const activeGhost = data.ghostPath || "none";
-      primarySel.innerHTML = "";
-      ghostSel.innerHTML = '<option value="none">(None)</option>';
-      for (const r of replays) {
-        const opt1 = document.createElement("option");
-        opt1.value = r.path;
-        opt1.textContent = r.path;
-        if (r.path === activePrimary) opt1.selected = true;
-        primarySel.appendChild(opt1);
-
-        const opt2 = document.createElement("option");
-        opt2.value = r.path;
-        opt2.textContent = r.path;
-        if (r.path === activeGhost) opt2.selected = true;
-        ghostSel.appendChild(opt2);
-      }
+      syncReplayDropdowns(replays);
     }
 
     async function switchReplays() {
+      primarySel.blur();
+      ghostSel.blur();
       await loadPair(primarySel.value, ghostSel.value);
+      if (pendingReplaysForMenu) syncReplayDropdowns(pendingReplaysForMenu);
     }
 
     primarySel.addEventListener("change", switchReplays);
     ghostSel.addEventListener("change", switchReplays);
+    const flushDeferredMenu = () => {
+      if (pendingReplaysForMenu) syncReplayDropdowns(pendingReplaysForMenu);
+    };
+    primarySel.addEventListener("blur", flushDeferredMenu);
+    ghostSel.addEventListener("blur", flushDeferredMenu);
     document.getElementById("refresh-btn").addEventListener("click", () => refreshReplaysList(false));
     autoPbBtn.addEventListener("click", () => {
       autoFollowPb = !autoFollowPb;
