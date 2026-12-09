@@ -986,14 +986,15 @@ function buildViewerHtml() {
 
     let lastReplayListSig = "";
     let pendingReplaysForMenu = null;
+    let isSwitchingReplays = false;
 
     function syncReplayDropdowns(replays) {
       const activePrimary = data.replayPath;
       const activeGhost = data.ghostPath || "none";
       const nextSig = replays.map((r) => r.path).join("|");
 
-      // Never rebuild <select> while the user has a dropdown focused/open (prevents menu closing!)
-      const menuOpen = document.activeElement === primarySel || document.activeElement === ghostSel;
+      // Never rebuild/reset <select> while the user has a dropdown focused/open or a switch is loading
+      const menuOpen = isSwitchingReplays || document.activeElement === primarySel || document.activeElement === ghostSel;
       if (menuOpen) {
         pendingReplaysForMenu = replays;
         return;
@@ -1080,10 +1081,17 @@ function buildViewerHtml() {
     }
 
     async function switchReplays() {
+      const nextPrimary = primarySel.value;
+      const nextGhost = ghostSel.value;
+      isSwitchingReplays = true;
       primarySel.blur();
       ghostSel.blur();
-      await loadPair(primarySel.value, ghostSel.value);
-      if (pendingReplaysForMenu) syncReplayDropdowns(pendingReplaysForMenu);
+      try {
+        await loadPair(nextPrimary, nextGhost);
+      } finally {
+        isSwitchingReplays = false;
+        if (pendingReplaysForMenu) syncReplayDropdowns(pendingReplaysForMenu);
+      }
     }
 
     primarySel.addEventListener("change", switchReplays);

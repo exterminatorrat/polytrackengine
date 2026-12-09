@@ -85,7 +85,7 @@ function evalS3(sim, carId, baseSnap, startPos, startF, segs, cutoffF = MAX_LAUN
       break;
     }
   }
-  const effLaunch = launchF > 0 ? launchF - (launchV - 259.0) * 6.5 : 99999;
+  const effLaunch = launchF > 0 ? launchF - (launchV - 261.6) * 7.5 : 99999;
   return { cp1F, cp1V, cp2F, cp2V, cp2X, launchF, launchV, launchX, launchY, minBankV, minZLeft, minY, effLaunch };
 }
 
@@ -139,7 +139,7 @@ function mutateS3(inSegs, mode, rng) {
         }
       } else {
         const idx = Math.floor(rng() * (segs.length - 1));
-        segs[idx].mask = [1, 3, 9][Math.floor(rng() * 3)];
+        segs[idx].mask = rng() < 0.65 ? 1 : [1, 3, 9][Math.floor(rng() * 3)]; // pure W bank smoother!
       }
     } else if (r < 0.85) {
       // Change mask
@@ -301,8 +301,14 @@ for (let i = 0; i < N_WORKERS; i++) {
     } else if (msg.type === "hit") {
       const r = msg.res;
       let improved = false;
-      if (r.launchV > bestLaunchV) bestLaunchV = r.launchV;
-      if (r.cp2F > 0 && r.cp2F < bestCp2F) bestCp2F = r.cp2F;
+      if (r.launchV > bestLaunchV + 0.3) {
+        bestLaunchV = r.launchV;
+        saveS3Replay(msg.segs, r, `maxv_${r.launchV.toFixed(1)}_${(r.launchF / 1000).toFixed(3)}s`);
+      }
+      if (r.cp2F > 0 && r.cp2F < bestCp2F - 3) {
+        bestCp2F = r.cp2F;
+        saveS3Replay(msg.segs, r, `cp2_${(r.cp2F / 1000).toFixed(3)}s_v${r.launchV.toFixed(1)}`);
+      }
       if (r.minBankV < 900 && r.minBankV > bestBankV) bestBankV = r.minBankV;
       if (r.minZLeft < bestLeftZ) bestLeftZ = r.minZLeft;
 
