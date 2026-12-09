@@ -41,7 +41,8 @@ function randomRampSegs(rng) {
     { fEnd: f2, mask: HOOK_MASKS[Math.floor(rng() * HOOK_MASKS.length)] },
     { fEnd: f3, mask: [1, 3, 9, 5, 7, 13][Math.floor(rng() * 6)] },
     { fEnd: f4, mask: [1, 3, 9][Math.floor(rng() * 3)] },
-    { fEnd: 6600, mask: 1 },
+    { fEnd: 7200, mask: [1, 3, 9][Math.floor(rng() * 3)] },
+    { fEnd: 8200, mask: [1, 9, 3][Math.floor(rng() * 3)] },
   ];
 }
 
@@ -72,32 +73,32 @@ function mutateRamp(inSegs, mode, rng) {
     if (clean.length && clean[clean.length - 1].mask === s.mask) clean[clean.length - 1].fEnd = s.fEnd;
     else clean.push(s);
   }
-  clean[clean.length - 1].fEnd = 6600;
+  clean[clean.length - 1].fEnd = 8200;
   return clean;
 }
 
-// Baseline at f=6500 (21.934s): x=64.4, y=12.59, z=-0.2, v=238.9 | v5500=175.2 | CP0=4079@186.0
-// Goal: stay on the ramp (z in [-11, +6], y in [8, 17] at f=6500) and MAXIMIZE (-x6500 * 15 + v6500 * 4)!
+// Baseline at f=8000 (21.934s): x=-46.4, y=0.33, z=-14.8, v=305.2 | v5500=175.2 | CP0=4079@186.0
+// Hard on-road gate at f=8000: y in [0.22, 0.85], z in [-24, 6], v >= 285 -> guarantees true 4-wheel ramp landing!
 function evalRamp(sim, carId, baseSnap, segs, recordRec = null) {
   sim.restore(baseSnap);
-  let si = 0, cp0F = -1, cp0V = 0, v5500 = 0, x6500 = 999, y6500 = 0, z6500 = 0, v6500 = 0, ok = true;
-  for (let f = START_FRAME; f < 6500; f++) {
+  let si = 0, cp0F = -1, cp0V = 0, v5500 = 0, x8000 = 999, y8000 = 99, z8000 = 0, v8000 = 0, ok = true;
+  for (let f = START_FRAME; f < 8000; f++) {
     while (si < segs.length - 1 && f >= segs[si].fEnd) si++;
     const c = maskToCtrl(segs[si].mask);
-    const s = sim.step(carId, c, 1, 6500);
+    const s = sim.step(carId, c, 1, 8000);
     if (recordRec) recordRec.recordFrame(c);
     const { x, y, z } = s.position;
-    if (y < 0.22 || y > 62.0 || z < -18 || z > 18) { ok = false; break; }
+    if (y < 0.22 || y > 62.0 || z < -28 || z > 22) { ok = false; break; }
     if (cp0F === -1 && s.nextCheckpointIndex >= 1) { cp0F = f + 1; cp0V = s.speedKmh; }
     if (f + 1 === 5500) v5500 = s.speedKmh;
-    if (f + 1 === 6500) { x6500 = x; y6500 = y; z6500 = z; v6500 = s.speedKmh; }
+    if (f + 1 === 8000) { x8000 = x; y8000 = y; z8000 = z; v8000 = s.speedKmh; }
   }
-  if (!ok || cp0F === -1 || x6500 > 95 || y6500 < 5.0 || y6500 > 20.0 || Math.abs(z6500 + 2) > 9.0 || v6500 < 210) {
+  if (!ok || cp0F === -1 || y8000 > 0.85 || z8000 < -24 || z8000 > 6 || v8000 < 285 || x8000 > -20) {
     return { ok: false, score: -99999 };
   }
-  // 1 meter further down the ramp (-x) at 240 km/h (66.7 m/s) = 15 ms gained!
-  const score = (64.4 - x6500) * 15.0 + (v6500 - 238.9) * 3.5;
-  return { ok: true, score, cp0F, cp0V, v5500, x6500, y6500, z6500, v6500 };
+  // 1m further (-x) at 305 km/h (84.7 m/s) = 11.8 ms gained!
+  const score = (-46.4 - x8000) * 11.8 + (v8000 - 305.2) * 2.5;
+  return { ok: true, score, cp0F, cp0V, v5500, x6500: x8000, y6500: y8000, z6500: z8000, v6500: v8000 };
 }
 
 if (process.env.RAMP_WORKER === "1") {
