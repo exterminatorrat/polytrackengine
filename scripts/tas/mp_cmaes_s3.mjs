@@ -10,75 +10,70 @@ const REPO = path.resolve(".");
 const ASSET_DIR = path.join(REPO, "vendor/polytrack/0.6.3");
 const TRACK_PATH = path.join(ASSET_DIR, "tracks/official/summer1.track");
 
-// CLI: node scripts/tas/mp_cmaes_s3.mjs <openerReplay> <ctrlDonorReplay> <startF> <nProcs> <gens> <sigma0> [outTag]
-const OPENER_PATH = process.argv[2] || path.join(REPO, "replays/summer1_cp1_9.439s.replay");
-const DONOR_PATH = process.argv[3] || path.join(REPO, "replays/summer1_wr_21.909s.replay");
-const START_FRAME = Number(process.argv[4] || 8750);
-const N_PROCS = Number(process.argv[5] || 16);
-const GENS = Number(process.argv[6] || 600);
-const SIGMA0 = Number(process.argv[7] || 0.12);
-const OUT_TAG = process.argv[8] || "s3_9439";
+// CLI: node scripts/tas/mp_cmaes_s3.mjs <seedReplay> <startF> <nProcs> <gens> <sigma0> [outTag]
+const SEED_PATH = process.argv[2] || path.join(REPO, "replays/summer1_wr_21.909s.replay");
+const START_FRAME = Number(process.argv[3] || 8850);
+const N_PROCS = Number(process.argv[4] || 16);
+const GENS = Number(process.argv[5] || 600);
+const SIGMA0 = Number(process.argv[6] || 0.045);
+const OUT_TAG = process.argv[7] || "s3_res";
 const OUT_DIR = path.join(REPO, "runs/cmaes_s3", OUT_TAG);
 
 const K_STEER = 32;
 const K_THROT = 16;
 const N = K_STEER + K_THROT;
-const SPAN_F = 6800; // START_FRAME .. START_FRAME + 6800 (~15550-15650)
-const PWM_Q = 2;     // 500 Hz
+const SPAN_F = 6800;
 
-function extractMeanFromDonor(donorT, donorStartF) {
-  const m = new Array(N).fill(0);
-  const sSpan = SPAN_F / K_STEER;
-  for (let k = 0; k < K_STEER; k++) {
-    const a = Math.floor(donorStartF + k * sSpan), b = Math.floor(donorStartF + (k + 1) * sSpan);
-    let sum = 0, cnt = 0;
-    for (let f = a; f < b; f++) {
-      const c = ReplayRecorder.getControlsAtFrame(donorT, f);
-      sum += (c.right ? 1 : 0) - (c.left ? 1 : 0);
-      cnt++;
-    }
-    m[k] = cnt > 0 ? sum / cnt : 0;
+function extractBaseArrays(toggles, startF, maxLen) {
+  const baseSteer = new Int8Array(maxLen);
+  const baseThrot = new Int8Array(maxLen);
+  const baseUp = new Uint8Array(maxLen);
+  const baseDown = new Uint8Array(maxLen);
+  for (let dt = 0; dt < maxLen; dt++) {
+    const c = ReplayRecorder.getControlsAtFrame(toggles, startF + dt);
+    baseSteer[dt] = (c.right ? 1 : 0) - (c.left ? 1 : 0);
+    baseThrot[dt] = (c.up ? 1 : 0) - (c.down ? 1 : 0);
+    baseUp[dt] = c.up ? 1 : 0;
+    baseDown[dt] = c.down ? 1 : 0;
   }
-  const tSpan = SPAN_F / K_THROT;
-  for (let k = 0; k < K_THROT; k++) {
-    const a = Math.floor(donorStartF + k * tSpan), b = Math.floor(donorStartF + (k + 1) * tSpan);
-    let sum = 0, cnt = 0;
-    for (let f = a; f < b; f++) {
-      const c = ReplayRecorder.getControlsAtFrame(donorT, f);
-      sum += (c.up ? 1 : 0) - (c.down ? 1 : 0);
-      cnt++;
-    }
-    m[K_STEER + k] = cnt > 0 ? sum / cnt : 1;
-  }
-  return m;
+  return { baseSteer, baseThrot, baseUp, baseDown };
 }
 
-// Smooth S3 progress + Jump-2 lip launch evaluator (START_FRAME -> z >= -20 on Jump-2 ramp)
-function evalS3(sim, carId, baseSnap, startF, xVec, recordRec = null) {
+function evalS3(sim, carId, baseSnap, baseArr, startF, xVec, recordRec = null) {
   sim.restore(baseSnap);
-  let errS = 0, errT = 0, dir = 0, up = true, down = false;
-  let stage = 0; // 0: heading to U-turn apex, 1: exiting to left wall, 2: heading to CP2, 3: heading to Jump-2 lip
-  let minY = 999, minZ = 999, maxZAfterCP2 = -999;
-  let cp1F = -1, cp2F = -1, cp2V = 0;
+  const { baseSteer, baseThrot, baseUp, baseDown } = baseArr;
+  const maxDt = baseSteer.length - 1;
+  let errS = 0, errT = 0;
+  let stage = 0;
+  let minY = 999, minZ = 999;
+  let cp2F = -1, cp2V = 0;
   let lipF = -1, lipV = 0, lipX = 0, lipVx = 0, prevX = 0;
   let bestDist = 1e9;
-  const maxF = startF + SPAN_F + 300;
+  const maxF = startF + 8200;
 
   for (let f = startF; f < maxF; f++) {
     const dt = f - startF;
-    if (dt % PWM_Q === 0) {
-      const posS = Math.min(K_STEER - 1, Math.max(0, (dt / SPAN_F) * (K_STEER - 1)));
-      const i0 = Math.floor(posS), i1 = Math.min(K_STEER - 1, i0 + 1), fracS = posS - i0;
-      const valS = Math.max(-1, Math.min(1, xVec[i0] * (1 - fracS) + xVec[i1] * fracS));
-      errS += valS;
-      if (errS >= 0.5) { dir = 1; errS -= 1.0; }
-      else if (errS <= -0.5) { dir = -1; errS += 1.0; }
-      else { dir = 0; }
+    const idxDt = dt <= maxDt ? dt : maxDt;
 
-      const posT = Math.min(K_THROT - 1, Math.max(0, (dt / SPAN_F) * (K_THROT - 1)));
-      const t0 = Math.floor(posT), t1 = Math.min(K_THROT - 1, t0 + 1), fracT = posT - t0;
-      const valT = Math.max(-1, Math.min(1, xVec[K_STEER + t0] * (1 - fracT) + xVec[K_STEER + t1] * fracT));
-      errT += valT;
+    // Bit-exact 1000Hz residual Sigma-Delta steering
+    const posS = Math.min(K_STEER - 1, Math.max(0, (dt / SPAN_F) * (K_STEER - 1)));
+    const i0 = Math.floor(posS), i1 = Math.min(K_STEER - 1, i0 + 1), fracS = posS - i0;
+    const du = xVec[i0] * (1 - fracS) + xVec[i1] * fracS;
+    const targetS = Math.max(-1, Math.min(1, baseSteer[idxDt] + du));
+    errS += targetS;
+    let dir = 0;
+    if (errS >= 0.5) { dir = 1; errS -= 1.0; }
+    else if (errS <= -0.5) { dir = -1; errS += 1.0; }
+
+    // Bit-exact 1000Hz residual Sigma-Delta throttle/brake
+    let up = baseUp[idxDt] === 1;
+    let down = baseDown[idxDt] === 1;
+    const posT = Math.min(K_THROT - 1, Math.max(0, (dt / SPAN_F) * (K_THROT - 1)));
+    const t0 = Math.floor(posT), t1 = Math.min(K_THROT - 1, t0 + 1), fracT = posT - t0;
+    const db = xVec[K_STEER + t0] * (1 - fracT) + xVec[K_STEER + t1] * fracT;
+    if (Math.abs(db) > 1e-9 || Math.abs(errT) > 1e-9) {
+      const targetT = Math.max(-1, Math.min(1, baseThrot[idxDt] + db));
+      errT += targetT;
       if (errT >= 0.5) { up = true; down = false; errT -= 1.0; }
       else if (errT <= -0.5) { up = false; down = true; errT += 1.0; }
       else { up = false; down = false; }
@@ -92,7 +87,6 @@ function evalS3(sim, carId, baseSnap, startF, xVec, recordRec = null) {
     if (y < 0.22) break;
     if (z < minZ) minZ = z;
 
-    if (cp1F < 0 && x < -177.5 && y < 5 && z > -15) cp1F = f + 1;
     if (stage === 0) {
       const d = Math.hypot(x - (-241), z - (-43));
       if (d < bestDist) bestDist = d;
@@ -111,14 +105,13 @@ function evalS3(sim, carId, baseSnap, startF, xVec, recordRec = null) {
         bestDist = 1e9;
       }
     } else if (stage === 3) {
-      if (z > maxZAfterCP2) maxZAfterCP2 = z;
-      const d = Math.hypot(x - (-96), z - (-20));
+      const d = Math.hypot(x - (-97.6), z - (-32));
       if (d < bestDist) bestDist = d;
-      if (z >= -20 && x > -106 && x < -86 && y >= 9) {
+      if (z >= -32 && x > -108 && x < -84 && y >= 12.5) {
         lipF = f + 1;
         lipV = s.speedKmh;
         lipX = x;
-        lipVx = (x - prevX) * 1000; // m/s lateral velocity
+        lipVx = (x - prevX) * 1000;
         break;
       }
     }
@@ -127,15 +120,13 @@ function evalS3(sim, carId, baseSnap, startF, xVec, recordRec = null) {
 
   let fitness;
   if (lipF > 0 && minY >= 0.22) {
-    // Effective Jump-2 launch score (lower is better!):
-    // 1 ms earlier at lip = -1.0; +1 km/h faster at lip = -7.0; penalize off-center X and lateral vx
-    const centerPen = Math.abs(lipX - (-96.2)) * 18.0 + Math.abs(lipVx) * 6.0;
-    fitness = lipF - (lipV - 265.0) * 7.0 + centerPen;
+    // 21.909s baseline: lipF=15440 @ 268.5 km/h (x=-97.6, vx=-10.0)
+    const centerPen = Math.abs(lipX - (-97.6)) * 12.0 + Math.abs(lipVx - (-10.0)) * 4.0;
+    fitness = lipF - (lipV - 268.5) * 7.0 + centerPen;
   } else {
-    // Smooth monotonic progress penalty toward Jump-2 lip
     fitness = 40000 - stage * 5000 + Math.min(bestDist, 500) * 10.0;
   }
-  return { fitness, lipF, lipV, lipX, lipVx, cp1F, cp2F, cp2V, minZ, minY, stage };
+  return { fitness, lipF, lipV, lipX, lipVx, cp2F, cp2V, minZ, minY, stage };
 }
 
 function jacobiEigen(A) {
@@ -187,15 +178,16 @@ if (process.env.CMA_WORKER === "1") {
   const sim = await PolyTrackSim.create(ASSET_DIR);
   const track = sim.loadTrackFile(TRACK_PATH);
   const carId = sim.createCar(track);
-  const openerT = ReplayRecorder.deserialize(fs.readFileSync(OPENER_PATH, "utf8").trim());
-  for (let f = 0; f < START_FRAME; f++) sim.step(carId, ReplayRecorder.getControlsAtFrame(openerT, f), 1);
+  const seedT = ReplayRecorder.deserialize(fs.readFileSync(SEED_PATH, "utf8").trim());
+  for (let f = 0; f < START_FRAME; f++) sim.step(carId, ReplayRecorder.getControlsAtFrame(seedT, f), 1);
   const baseSnap = sim.snapshot();
+  const baseArr = extractBaseArrays(seedT, START_FRAME, 8500);
 
   process.on("message", (msg) => {
     if (msg.type === "eval") {
       const results = msg.batch.map(item => ({
         idx: item.idx,
-        res: evalS3(sim, carId, baseSnap, START_FRAME, item.x),
+        res: evalS3(sim, carId, baseSnap, baseArr, START_FRAME, item.x),
       }));
       process.send({ type: "res", results });
     } else if (msg.type === "exit") {
@@ -207,15 +199,13 @@ if (process.env.CMA_WORKER === "1") {
   const sim0 = await PolyTrackSim.create(ASSET_DIR);
   const track0 = sim0.loadTrackFile(TRACK_PATH);
   const car0 = sim0.createCar(track0);
-  const openerT = ReplayRecorder.deserialize(fs.readFileSync(OPENER_PATH, "utf8").trim());
-  const donorT = ReplayRecorder.deserialize(fs.readFileSync(DONOR_PATH, "utf8").trim());
-  for (let f = 0; f < START_FRAME; f++) sim0.step(car0, ReplayRecorder.getControlsAtFrame(openerT, f), 1);
+  const seedT = ReplayRecorder.deserialize(fs.readFileSync(SEED_PATH, "utf8").trim());
+  for (let f = 0; f < START_FRAME; f++) sim0.step(car0, ReplayRecorder.getControlsAtFrame(seedT, f), 1);
   const baseSnap = sim0.snapshot();
+  const baseArr = extractBaseArrays(seedT, START_FRAME, 8500);
 
-  // Extract smooth 500Hz seed from donor's U-turn+S3 (aligned at 8850)
-  const donorStart = OPENER_PATH === DONOR_PATH ? START_FRAME : 8850;
-  const mean = extractMeanFromDonor(donorT, donorStart);
-  const baseRes = evalS3(sim0, car0, baseSnap, START_FRAME, mean);
+  const mean = new Array(N).fill(0);
+  const baseRes = evalS3(sim0, car0, baseSnap, baseArr, START_FRAME, mean);
 
   const lambda = Math.max(N_PROCS * 3, 48);
   const mu = Math.floor(lambda / 2);
@@ -237,8 +227,8 @@ if (process.env.CMA_WORKER === "1") {
   let C = Array.from({ length: N }, (_, i) => { const r = new Array(N).fill(0); r[i] = 1; return r; });
   let { B, D } = jacobiEigen(C);
 
-  console.log(`=== Parallel S3 Smooth 500Hz CMA-ES (${N_PROCS} procs) | N=${N} (S=${K_STEER}, T=${K_THROT}) | lambda=${lambda} ===`);
-  console.log(`  Opener=${path.basename(OPENER_PATH)} | f=${START_FRAME} | Baseline: stage=${baseRes.stage} lipF=${baseRes.lipF} cp2F=${baseRes.cp2F} leftZ=${baseRes.minZ.toFixed(1)}`);
+  console.log(`=== Bit-Exact Residual S3 1000Hz CMA-ES (${N_PROCS} procs) | N=${N} (S=${K_STEER}, T=${K_THROT}) | lambda=${lambda} ===`);
+  console.log(`  Seed=${path.basename(SEED_PATH)} | f=${START_FRAME} | Baseline: stage=${baseRes.stage} CP2=${(baseRes.cp2F/1000).toFixed(3)}s Lip=${(baseRes.lipF/1000).toFixed(3)}s @ ${baseRes.lipV.toFixed(1)} leftZ=${baseRes.minZ.toFixed(1)} fit=${baseRes.fitness.toFixed(1)}`);
 
   const workers = [];
   for (let i = 0; i < N_PROCS; i++) {
@@ -265,14 +255,14 @@ if (process.env.CMA_WORKER === "1") {
     });
   }
 
-  function saveBestS3(xVec, res) {
+  function saveBestS3(xVec) {
     const rec = new ReplayRecorder();
     sim0.resetCar(car0);
     for (let f = 0; f < START_FRAME; f++) {
-      const c = ReplayRecorder.getControlsAtFrame(openerT, f);
+      const c = ReplayRecorder.getControlsAtFrame(seedT, f);
       sim0.step(car0, c, 1); rec.recordFrame(c);
     }
-    const v = evalS3(sim0, car0, baseSnap, START_FRAME, xVec, rec);
+    const v = evalS3(sim0, car0, baseSnap, baseArr, START_FRAME, xVec, rec);
     if (v.lipF > 0 && v.minY >= 0.22) {
       const str = rec.serialize() + "\n";
       fs.writeFileSync(path.join(OUT_DIR, `s3_cp2_${(v.cp2F/1000).toFixed(3)}s_lip_${(v.lipF/1000).toFixed(3)}s.replay`), str);
@@ -283,6 +273,7 @@ if (process.env.CMA_WORKER === "1") {
   let bestFit = baseRes.fitness;
   let bestLip = baseRes.lipF > 0 ? baseRes.lipF : 99999;
   let bestCp2 = baseRes.cp2F > 0 ? baseRes.cp2F : 99999;
+  let bestX = mean.slice();
   const t0 = Date.now();
 
   for (let gen = 1; gen <= GENS; gen++) {
@@ -295,7 +286,7 @@ if (process.env.CMA_WORKER === "1") {
         for (let j = 0; j < N; j++) s += B[i][j] * D[j] * z[j];
         y[i] = s;
       }
-      const x = y.map((yi, i) => Math.max(-1, Math.min(1, mean[i] + sigma * yi)));
+      const x = y.map((yi, i) => Math.max(-1.5, Math.min(1.5, mean[i] + sigma * yi)));
       zs.push(z); ys.push(y); pop.push(x);
     }
 
@@ -306,17 +297,26 @@ if (process.env.CMA_WORKER === "1") {
     for (const o of order) if (o.r.lipF > 0) lips++;
 
     const top = order[0];
-    if (top.r.fitness < bestFit) {
+    if (top.r.lipF > 0 && top.r.fitness < bestFit) {
       bestFit = top.r.fitness;
-      if (top.r.lipF > 0) {
-        bestLip = Math.min(bestLip, top.r.lipF);
-        if (top.r.cp2F > 0) bestCp2 = Math.min(bestCp2, top.r.cp2F);
-        console.log(`🚀 [gen ${gen}] NEW S3 LAUNCH: CP2=${(top.r.cp2F/1000).toFixed(3)}s @ ${top.r.cp2V.toFixed(1)} | Lip=${(top.r.lipF/1000).toFixed(3)}s @ ${top.r.lipV.toFixed(1)} (x=${top.r.lipX.toFixed(1)}, vx=${top.r.lipVx.toFixed(1)}) | leftZ=${top.r.minZ.toFixed(1)} | fit=${bestFit.toFixed(1)}`);
-        saveBestS3(pop[top.i], top.r);
-      }
+      bestX = pop[top.i].slice();
+      if (top.r.lipF < bestLip) bestLip = top.r.lipF;
+      if (top.r.cp2F > 0 && top.r.cp2F < bestCp2) bestCp2 = top.r.cp2F;
+      console.log(`🚀 [gen ${gen}] NEW S3 LAUNCH: CP2=${(top.r.cp2F/1000).toFixed(3)}s @ ${top.r.cp2V.toFixed(1)} | Lip=${(top.r.lipF/1000).toFixed(3)}s @ ${top.r.lipV.toFixed(1)} (x=${top.r.lipX.toFixed(1)}, vx=${top.r.lipVx.toFixed(1)}) | leftZ=${top.r.minZ.toFixed(1)} | fit=${bestFit.toFixed(1)}`);
+      saveBestS3(bestX);
     }
 
-    const kMu = lips >= 4 ? Math.min(mu, lips) : mu;
+    if (lips === 0) {
+      for (let i = 0; i < N; i++) mean[i] = 0.5 * mean[i] + 0.5 * bestX[i];
+      sigma = Math.max(0.002, sigma * 0.78);
+      if (gen % 20 === 0) {
+        const dt = (Date.now() - t0) / 1000;
+        console.log(`[gen ${gen}/${GENS} | ${dt.toFixed(1)}s | ${(gen*lambda/dt).toFixed(0)}/s] lips=0/${lambda} | bestCP2=${(bestCp2/1000).toFixed(3)}s | bestLip=${(bestLip/1000).toFixed(3)}s | fit=${bestFit.toFixed(1)} | sigma=${sigma.toFixed(4)}`);
+      }
+      continue;
+    }
+
+    const kMu = lips >= 3 ? Math.min(mu, lips) : lips;
     let kwSum = 0;
     for (let m = 0; m < kMu; m++) kwSum += weights[m];
     const yMean = new Array(N).fill(0);
@@ -325,7 +325,7 @@ if (process.env.CMA_WORKER === "1") {
       const idx = order[m].i, w = weights[m] / kwSum;
       for (let i = 0; i < N; i++) { yMean[i] += w * ys[idx][i]; zMean[i] += w * zs[idx][i]; }
     }
-    for (let i = 0; i < N; i++) mean[i] = Math.max(-1, Math.min(1, mean[i] + sigma * yMean[i]));
+    for (let i = 0; i < N; i++) mean[i] = Math.max(-1.5, Math.min(1.5, mean[i] + sigma * yMean[i]));
 
     const Bz = new Array(N).fill(0);
     for (let i = 0; i < N; i++) {
@@ -355,19 +355,20 @@ if (process.env.CMA_WORKER === "1") {
       }
     }
 
-    sigma *= Math.exp((cs / damps) * (psNorm / chiN - 1));
-    sigma = Math.max(0.004, Math.min(0.30, sigma));
+    if (lips < lambda * 0.25) sigma *= 0.85;
+    else sigma *= Math.exp((cs / damps) * (psNorm / chiN - 1));
+    sigma = Math.max(0.002, Math.min(0.22, sigma));
 
     if (gen % 4 === 0) ({ B, D } = jacobiEigen(C));
 
     if (gen % 20 === 0) {
       const dt = (Date.now() - t0) / 1000;
-      console.log(`[gen ${gen}/${GENS} | ${dt.toFixed(1)}s | ${(gen*lambda/dt).toFixed(0)}/s] lips=${lips}/${lambda} | bestCP2=${bestCp2<99999?(bestCp2/1000).toFixed(3)+"s":"--"} | bestLip=${bestLip<99999?(bestLip/1000).toFixed(3)+"s":"--"} | fit=${bestFit.toFixed(1)} | sigma=${sigma.toFixed(3)}`);
+      console.log(`[gen ${gen}/${GENS} | ${dt.toFixed(1)}s | ${(gen*lambda/dt).toFixed(0)}/s] lips=${lips}/${lambda} | bestCP2=${(bestCp2/1000).toFixed(3)}s | bestLip=${(bestLip/1000).toFixed(3)}s | fit=${bestFit.toFixed(1)} | sigma=${sigma.toFixed(4)}`);
     }
   }
 
   for (const w of workers) w.send({ type: "exit" });
   const dt = (Date.now() - t0) / 1000;
-  console.log(`S3 CMA-ES DONE in ${dt.toFixed(1)}s | bestCP2=${(bestCp2/1000).toFixed(3)}s | bestLip=${(bestLip/1000).toFixed(3)}s`);
+  console.log(`RESIDUAL S3 CMA-ES DONE in ${dt.toFixed(1)}s | bestCP2=${(bestCp2/1000).toFixed(3)}s | bestLip=${(bestLip/1000).toFixed(3)}s`);
   process.exit(0);
 }
