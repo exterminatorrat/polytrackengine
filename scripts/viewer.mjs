@@ -971,7 +971,7 @@ function buildViewerHtml() {
     let initializedReplayScan = false;
 
     function isPbFileName(name) {
-      return /(?:^|[_-])pb[_-]|live_pb\.replay$/i.test(name);
+      return /(?:^|[_-])(?:pb|wr)[_-]|live_pb\.replay$/i.test(name);
     }
 
     async function loadPair(primaryPath, ghostPath) {
@@ -1464,6 +1464,7 @@ function scanReplays(extraAbsPaths = []) {
     }
   }
 
+  walk(path.resolve("replays"));
   walk(path.resolve("runs"));
   for (const p of extraAbsPaths) {
     if (!p || found.has(p)) continue;
