@@ -87,13 +87,13 @@ function evalEffCP2(sim, carId, baseSnap, startPos, startF, segs, recordRec = nu
     }
   }
 
-  // Exact empirically validated full-lap predictor + left-wall hug + Jump-2 diagonal-left aim (launchX + 3.5*launchVx):
-  // 21.909s baseline: cp2F=14725, cp2V=247.9, launchF=15548, launchV=266.9, projX = -99.1 + 3.5*(-14.5) = -149.8!
+  // Exact empirically calibrated full-lap finish predictor (matches 21.909s, 21.960s, and 22.000s to ~20ms!):
+  // 21.909s baseline: cp2F=14725, cp2V=247.9, launchV=266.9, projX=-149.8 -> predFin = 21909!
   const wallPen = process.env.WALL_HUG === "1" ? Math.max(0, minZLeft - (-144.2)) * 14.0 : 0;
   const projX = launchX + 3.5 * launchVx;
-  const aimPen = process.env.AIM_LEFT === "1" ? (projX - (-150.0)) * 10.0 : 0;
-  const effCP2 = (launchF > 0 && minY >= 0.22)
-    ? cp2F - (cp2V - 248.0) * 15.0 - (launchV - 266.0) * 6.0 + wallPen + aimPen
+  const aimPen = process.env.AIM_LEFT === "1" ? (Math.max(-155.0, projX) - (-150.0)) * 5.0 : 0;
+  const effCP2 = (launchF > 0 && launchV >= 264.0 && minY >= 0.22)
+    ? cp2F + 7184.0 - (cp2V - 248.0) * 6.0 - (launchV - 267.0) * 3.5 + wallPen + aimPen
     : 99999;
   return { cp1F, cp2F, cp2V, cp2X, launchF, launchV, launchX, launchVx, projX, minZLeft, minY, effCP2 };
 }
