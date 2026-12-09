@@ -87,7 +87,7 @@ def collect_demonstrations(
         time_penalty=time_penalty,
         speed_bonus=speed_bonus,
         finish_time_bonus=finish_time_bonus,
-        wall_impulse_threshold=max(wall_impulse_threshold, 80.0),
+        wall_impulse_threshold=wall_impulse_threshold,
     )
     all_obs: list[np.ndarray] = []
     all_act: list[int] = []
