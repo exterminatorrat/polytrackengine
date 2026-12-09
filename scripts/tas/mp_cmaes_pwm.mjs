@@ -293,8 +293,8 @@ if (process.env.CMA_WORKER === "1") {
       }
     }
 
-    // Step-size update (shrink if finish rate < 30%!)
-    if (fins < lambda * 0.25) sigma *= 0.88;
+    // Step-size update (only shrink on low finish rate AFTER we have found a finish!)
+    if (bestFin < 22200 && fins < lambda * 0.25) sigma *= 0.88;
     else sigma *= Math.exp((cs / damps) * (psNorm / chiN - 1));
     sigma = Math.max(0.002, Math.min(0.18, sigma));
 
