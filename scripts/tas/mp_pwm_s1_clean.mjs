@@ -91,14 +91,24 @@ function evalSmoothS1(sim, carId, baseSnap, seedT, g, recordRec = null) {
   return { ok: true, score, hookF, cp0F, cp0V, cp0Z, v2405, x2405, z2405, cp1F, cp1V, minY };
 }
 
-function randomSmoothG(rng) {
-  // Smooth opening: slight right/straight launch -> hug left curb -> straighten into bevel!
-  const u = new Array(KNOTS).fill(0).map((_, k) => {
-    if (k < 4) return (rng() * 0.5) - 0.1;
-    if (k < 9) return (rng() * 0.6) - 0.45;
-    return (rng() * 0.6) - 0.3;
-  });
-  return { u, s1End: 3760, hookX: 196 + rng() * 8 };
+function extractKnots(toggles, aF, bF, nKnots) {
+  const u = new Array(nKnots).fill(0);
+  const span = (bF - aF) / nKnots;
+  for (let k = 0; k < nKnots; k++) {
+    const a = Math.floor(aF + k * span), b = Math.floor(aF + (k + 1) * span);
+    let sum = 0, cnt = 0;
+    for (let f = a; f < b; f++) {
+      const c = ReplayRecorder.getControlsAtFrame(toggles, f);
+      sum += (c.right ? 1 : 0) - (c.left ? 1 : 0);
+      cnt++;
+    }
+    u[k] = cnt > 0 ? sum / cnt : 0;
+  }
+  return u;
+}
+
+function randomSmoothG(rng, baseU) {
+  return { u: baseU.map(v => Math.max(-1, Math.min(1, v + (rng() * 2 - 1) * 0.12))), s1End: 3760, hookX: 199.5 + (rng() * 2 - 1) * 2.0 };
 }
 
 function mutateG(inG, mode, rng) {
@@ -128,9 +138,11 @@ if (process.env.PWMS1_WORKER === "1") {
   const carId = sim.createCar(track);
   const baseSnap = sim.snapshot();
   const seedT = ReplayRecorder.deserialize(fs.readFileSync(SEED_PATH, "utf8").trim());
+  const baseU = extractKnots(seedT, 0, 3760, KNOTS);
+  const initG = { u: baseU, s1End: 3760, hookX: 200.6 };
 
   const rng = makeRng(((Date.now() ^ (wid * 2654435761)) >>> 0));
-  let pool = [];
+  let pool = [initG];
   let bestScore = -99999;
 
   process.on("message", (msg) => {
@@ -140,8 +152,8 @@ if (process.env.PWMS1_WORKER === "1") {
   const endTime = Date.now() + DURATION_SEC * 1000;
   let evals = 0, cp1Hits = 0;
   while (Date.now() < endTime) {
-    const cand = (pool.length === 0 || (pool.length < 8 && rng() < 0.45) || rng() < 0.12)
-      ? randomSmoothG(rng)
+    const cand = rng() < 0.10
+      ? randomSmoothG(rng, baseU)
       : mutateG(pool[Math.floor(rng() * pool.length)], rng() < 0.5 ? "macro" : "fine", rng);
     const res = evalSmoothS1(sim, carId, baseSnap, seedT, cand);
     evals++;
