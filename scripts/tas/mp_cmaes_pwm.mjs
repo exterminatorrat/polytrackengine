@@ -152,8 +152,8 @@ if (process.env.CMA_WORKER === "1") {
   const mean = extractKnots(seedT, START_FRAME, 21920, N);
   const baseRes = evalCandidate(sim0, car0, baseSnap, START_FRAME, endSpan, mean, 22200);
 
-  // Standard Hansen CMA-ES hyperparameters
-  const lambda = Math.max(N_PROCS * 2, 4 + Math.floor(3 * Math.log(N)));
+  // Standard Hansen CMA-ES hyperparameters (robust batch size for high-dim PWM)
+  const lambda = Math.max(N_PROCS * 3, 48);
   const mu = Math.floor(lambda / 2);
   const weights = Array.from({ length: mu }, (_, i) => Math.log(mu + 0.5) - Math.log(i + 1));
   const wSum = weights.reduce((a, b) => a + b, 0);
@@ -251,11 +251,14 @@ if (process.env.CMA_WORKER === "1") {
       bestFit = top.r.fitness;
     }
 
-    // Recombine top mu
+    // Recombine ONLY over finishing candidates when >= 3 finish (prevents DNF from blowing up sigma!)
+    const kMu = fins >= 3 ? Math.min(mu, fins) : mu;
+    let kwSum = 0;
+    for (let m = 0; m < kMu; m++) kwSum += weights[m];
     const yMean = new Array(N).fill(0);
     const zMean = new Array(N).fill(0);
-    for (let m = 0; m < mu; m++) {
-      const idx = order[m].i, w = weights[m];
+    for (let m = 0; m < kMu; m++) {
+      const idx = order[m].i, w = weights[m] / kwSum;
       for (let i = 0; i < N; i++) { yMean[i] += w * ys[idx][i]; zMean[i] += w * zs[idx][i]; }
     }
     for (let i = 0; i < N; i++) mean[i] = Math.max(-1, Math.min(1, mean[i] + sigma * yMean[i]));
@@ -281,18 +284,19 @@ if (process.env.CMA_WORKER === "1") {
     for (let i = 0; i < N; i++) {
       for (let j = i; j < N; j++) {
         let rankMu = 0;
-        for (let m = 0; m < mu; m++) {
+        for (let m = 0; m < kMu; m++) {
           const idx = order[m].i;
-          rankMu += weights[m] * ys[idx][i] * ys[idx][j];
+          rankMu += (weights[m] / kwSum) * ys[idx][i] * ys[idx][j];
         }
         const val = (1 - c1a - cmu) * C[i][j] + c1 * pc[i] * pc[j] + cmu * rankMu;
         C[i][j] = C[j][i] = val;
       }
     }
 
-    // Step-size update
-    sigma *= Math.exp((cs / damps) * (psNorm / chiN - 1));
-    sigma = Math.max(0.002, Math.min(0.6, sigma));
+    // Step-size update (shrink if finish rate < 30%!)
+    if (fins < lambda * 0.25) sigma *= 0.88;
+    else sigma *= Math.exp((cs / damps) * (psNorm / chiN - 1));
+    sigma = Math.max(0.002, Math.min(0.18, sigma));
 
     // Eigendecomposition every 4 generations
     if (gen % 4 === 0) ({ B, D } = jacobiEigen(C));
