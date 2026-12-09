@@ -266,7 +266,14 @@ if (process.env.MP_WORKER === "1") {
         const r = msg.res;
         let improved = false;
         if (r.launchV > bestLaunchV) bestLaunchV = r.launchV;
-        if (r.cp2F > 0 && r.cp2F < bestCp2F) bestCp2F = r.cp2F;
+        if (r.cp2F > 0 && r.cp2F < bestCp2F && r.launchV >= 255) {
+          bestCp2F = r.cp2F; improved = true;
+          saveS3(msg.segs, `cp2_${(r.cp2F/1000).toFixed(3)}s_v${r.launchV.toFixed(1)}`);
+          fs.copyFileSync(path.join(OUT_DIR, "best_mp_s3.replay"), path.join(OUT_DIR, "best_mp_cp2.replay"));
+          console.log(
+            `⚡⚡⚡ NEW MP CP2 PB: ${(r.cp2F/1000).toFixed(3)}s@${r.cp2V.toFixed(1)} | launch=${(r.launchF/1000).toFixed(3)}s@${r.launchV.toFixed(1)} | eff=${r.effLaunch.toFixed(1)} | CP1=${(r.cp1F/1000).toFixed(3)}s@${r.cp1V.toFixed(1)}`
+          );
+        }
         if (r.minBankV < 900 && r.minBankV > bestBankV) bestBankV = r.minBankV;
         if (r.minZLeft < bestLeftZ) bestLeftZ = r.minZLeft;
         if (r.effLaunch < bestEff - 0.5) {
