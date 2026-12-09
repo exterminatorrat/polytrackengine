@@ -58,7 +58,7 @@ function evalEffCP2(sim, carId, baseSnap, startPos, startF, segs, recordRec = nu
   sim.restore(baseSnap);
   let si = 0, arc = 0, px = startPos.x, py = startPos.y, pz = startPos.z;
   let cp1F = -1, cp2F = -1, cp2V = 0, cp2X = 0;
-  let launchF = -1, launchV = 0, launchX = 0;
+  let launchF = -1, launchV = 0, launchX = 0, launchVx = 0;
   let minZLeft = 0, minY = 999;
 
   for (let f = startF; f < MAX_LAUNCH_F; f++) {
@@ -67,6 +67,7 @@ function evalEffCP2(sim, carId, baseSnap, startPos, startF, segs, recordRec = nu
     const s = sim.step(carId, c, 1, MAX_LAUNCH_F);
     if (recordRec) recordRec.recordFrame(c);
     const { x, y, z } = s.position;
+    const vx = (x - px) * 1000;
     arc += Math.hypot(x - px, y - py, z - pz);
     px = x; py = y; pz = z;
 
@@ -80,18 +81,21 @@ function evalEffCP2(sim, carId, baseSnap, startPos, startF, segs, recordRec = nu
         launchF = f + 1;
         launchV = s.speedKmh;
         launchX = x;
+        launchVx = vx;
       }
       break;
     }
   }
 
-  // Exact empirically validated full-lap predictor:
-  // 21.909s baseline: cp2F=14725, cp2V=247.9, launchF=15548, launchV=266.0 -> effCP2 = 14726.5!
-  // TAS WR 21.824s:   cp2F=14658, cp2V~252.0 -> effCP2 ~ 14598!
+  // Exact empirically validated full-lap predictor + left-wall hug + Jump-2 diagonal-left aim (launchX + 3.5*launchVx):
+  // 21.909s baseline: cp2F=14725, cp2V=247.9, launchF=15548, launchV=266.9, projX = -99.1 + 3.5*(-14.5) = -149.8!
+  const wallPen = process.env.WALL_HUG === "1" ? Math.max(0, minZLeft - (-144.2)) * 14.0 : 0;
+  const projX = launchX + 3.5 * launchVx;
+  const aimPen = process.env.AIM_LEFT === "1" ? (projX - (-150.0)) * 10.0 : 0;
   const effCP2 = (launchF > 0 && minY >= 0.22)
-    ? cp2F - (cp2V - 248.0) * 15.0 - (launchV - 266.0) * 6.0
+    ? cp2F - (cp2V - 248.0) * 15.0 - (launchV - 266.0) * 6.0 + wallPen + aimPen
     : 99999;
-  return { cp1F, cp2F, cp2V, cp2X, launchF, launchV, launchX, minZLeft, minY, effCP2 };
+  return { cp1F, cp2F, cp2V, cp2X, launchF, launchV, launchX, launchVx, projX, minZLeft, minY, effCP2 };
 }
 
 function makeRng(seed) {
@@ -266,7 +270,7 @@ if (process.env.MP_WORKER === "1") {
           bestEff = msg.res.effCP2;
           const dt = ((Date.now() - t0) / 1000).toFixed(1);
           const r = msg.res;
-          console.log(`🔥🏆 [${dt}s | ${totalEvals} evals] NEW effCP2=${bestEff.toFixed(1)} | CP1=${(r.cp1F/1000).toFixed(3)}s CP2=${(r.cp2F/1000).toFixed(3)}s@${r.cp2V.toFixed(1)} | Lip=${(r.launchF/1000).toFixed(3)}s@${r.launchV.toFixed(1)} | leftZ=${r.minZLeft.toFixed(1)} | segs=${msg.segs.length}`);
+          console.log(`🔥🏆 [${dt}s | ${totalEvals} evals] NEW effCP2=${bestEff.toFixed(1)} | CP1=${(r.cp1F/1000).toFixed(3)}s CP2=${(r.cp2F/1000).toFixed(3)}s@${r.cp2V.toFixed(1)} | Lip=${(r.launchF/1000).toFixed(3)}s@${r.launchV.toFixed(1)} projX=${r.projX.toFixed(1)} | leftZ=${r.minZLeft.toFixed(1)} | segs=${msg.segs.length}`);
           saveReplay(msg.segs, `effcp2_${Math.round(bestEff)}_cp2_${(r.cp2F/1000).toFixed(3)}s_v${r.cp2V.toFixed(1)}.replay`);
         }
         if (poolEntries.length > 50) rebuildPool();

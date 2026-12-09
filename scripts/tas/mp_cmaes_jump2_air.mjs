@@ -21,7 +21,8 @@ const OUT_TAG = process.argv[6] || "jump2_273";
 const OUT_DIR = path.join(REPO, "runs/cmaes_jump2", OUT_TAG);
 
 const START_F = 14400;
-const DECK_START_BASE = 18395; // handoff to seed's 1000Hz Final Deck
+const IS_21909 = SEED_PATH.includes("21.909");
+const DECK_START_BASE = IS_21909 ? 18378 : 18395; // handoff to seed's 1000Hz Final Deck
 
 // 8 parameters (in milliseconds!):
 //  0: dStart   (~14550) - start of WD on Jump-2 approach/ramp
@@ -152,7 +153,9 @@ if (process.env.CMA_WORKER === "1") {
   for (let f = 0; f < START_F; f++) sim0.step(car0, ReplayRecorder.getControlsAtFrame(seedT, f), 1);
   const baseSnap = sim0.snapshot();
 
-  const mean = [14550, 15490, 17025, 79, 17236, 18395, 0, 0];
+  const mean = IS_21909
+    ? [14700, 15473, 17008, 79, 17219, 18378, 0, 0]
+    : [14550, 15490, 17025, 79, 17236, 18395, 0, 0];
   const baseRes = evalJump2(sim0, car0, baseSnap, seedT, mean, 22300);
 
   const lambda = Math.max(N_PROCS * 3, 48);
