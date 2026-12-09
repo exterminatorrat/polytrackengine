@@ -157,6 +157,9 @@ if (process.env.MP_WORKER === "1") {
     } else if (bestFin === 99999 && res.prog > bestProg - 30) {
       process.send({ type: "cand", segs: cand, res });
     }
+    if (evals % 25 === 0) {
+      await new Promise(r => setImmediate(r));
+    }
     if (evals % 250 === 0) {
       process.send({ type: "stat", evals: 250, fins });
       fins = 0;

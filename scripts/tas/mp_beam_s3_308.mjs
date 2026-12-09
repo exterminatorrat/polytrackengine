@@ -78,14 +78,15 @@ if (process.env.BEAM_WORKER === "1") {
             if (cp1V < 303.0 || cp1F > 9475) return { ok: false };
           }
           if (cp1F > 0 && x < -205 && s.speedKmh < minV) minV = s.speedKmh;
-          if (cp1F > 0 && z <= -65.0 && x < -215 && y >= 12.0 && y <= 34.0 && s.speedKmh >= 185.0) {
+          // Calibrated high-bowl groove: y in [16.0, 27.5] (21.947s is y=22.69; y>30 flies over the bowl lip!)
+          if (cp1F > 0 && z <= -65.0 && x < -215 && y >= 16.0 && y <= 27.5 && s.speedKmh >= 190.0) {
             return { ok: true, apexF: f, apexV: s.speedKmh, apexY: y, cp1F, cp1V, minV };
           }
           return null;
         });
         if (done && done.ok) {
-          // Score: high apexV + early apexF!
-          const score = done.apexV * 12 - done.apexF * 0.25;
+          // Score: high apexV + early apexF + prefer groove y near 21-25
+          const score = done.apexV * 10 - done.apexF * 0.35 - Math.abs(done.apexY - 22.5) * 8;
           const clipped = segs.filter(s => s.fEnd < done.apexF);
           clipped.push({ fEnd: done.apexF, mask: segs.find(s => s.fEnd >= done.apexF).mask });
           hits.push({ segs: clipped, score, ...done });
@@ -120,10 +121,10 @@ if (process.env.BEAM_WORKER === "1") {
             if (y < 0.22 || y > 55 || x < -335 || z < -165) return { ok: false };
             if (x < -205 && s.speedKmh < minV) minV = s.speedKmh;
             if (x >= -210 && x <= -160 && y < 12.5 && z < leftZ) leftZ = z;
-            if (x >= -170 && z <= -125 && z >= -146.5 && y < 12.3) {
+            if (x >= -170 && z <= -120 && z >= -146.5 && y < 12.5) {
               const q = s.quaternion;
               const fx = 2 * (q.x * q.z + q.w * q.y);
-              if (fx > 0.78 && s.speedKmh >= 205) {
+              if (fx > 0.55 && s.speedKmh >= 198) {
                 return { ok: true, exitF: f, exitV: s.speedKmh, exitZ: z, fx, minV, leftZ };
               }
               return { ok: false };

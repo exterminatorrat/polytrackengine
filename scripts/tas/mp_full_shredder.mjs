@@ -163,6 +163,9 @@ if (process.env.MP_WORKER === "1") {
         process.send({ type: "diverse", segs: cand, res });
       }
     }
+    if (evals % 25 === 0) {
+      await new Promise(r => setImmediate(r));
+    }
     if (evals % 150 === 0) {
       process.send({ type: "stats", evals: 150, fins });
       fins = 0;
