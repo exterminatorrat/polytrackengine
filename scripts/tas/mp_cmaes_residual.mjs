@@ -285,7 +285,11 @@ if (process.env.CMA_WORKER === "1") {
     if (fins === 0) {
       // Never lose the finishing manifold: pull mean halfway back to bestX & shrink sigma
       for (let i = 0; i < N; i++) mean[i] = 0.5 * mean[i] + 0.5 * bestX[i];
-      sigma = Math.max(0.001, sigma * 0.75);
+      sigma = Math.max(0.0005, sigma * 0.70);
+      if (gen % 10 === 0) {
+        const dt = (Date.now() - t0) / 1000;
+        console.log(`[gen ${gen}/${GENS} | ${dt.toFixed(1)}s | ${(gen*lambda/dt).toFixed(0)}/s] fins=0/${lambda} (shrinking) | bestWR=${(bestFin/1000).toFixed(3)}s | sigma=${sigma.toFixed(4)}`);
+      }
       continue;
     }
 
@@ -334,7 +338,7 @@ if (process.env.CMA_WORKER === "1") {
 
     if (gen % 4 === 0) ({ B, D } = jacobiEigen(C));
 
-    if (gen % 20 === 0) {
+    if (gen % 10 === 0) {
       const dt = (Date.now() - t0) / 1000;
       console.log(`[gen ${gen}/${GENS} | ${dt.toFixed(1)}s | ${(gen*lambda/dt).toFixed(0)}/s] fins=${fins}/${lambda} | bestWR=${(bestFin/1000).toFixed(3)}s | sigma=${sigma.toFixed(4)}`);
     }
