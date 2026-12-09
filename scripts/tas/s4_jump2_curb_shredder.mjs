@@ -203,7 +203,7 @@ if (!isMainThread) {
             const repStr = rec.serialize() + "\n";
             const name = `m4_pb_${(vr.finishF/1000).toFixed(3)}s.replay`;
             fs.writeFileSync(path.join(REPO, "runs", name), repStr);
-            if (vr.finishF < 21984) {
+            if (vr.finishF < 21963) {
               fs.writeFileSync(path.join(REPO, "replays", "summer1_wr_latest.replay"), repStr);
               console.log(`  💾 SAVED NEW ALL-TIME WR -> runs/${name} & replays/summer1_wr_latest.replay!!`);
             } else {
