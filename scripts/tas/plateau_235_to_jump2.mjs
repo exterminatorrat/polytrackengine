@@ -205,6 +205,8 @@ function saveLaunchReplay(segs, tag) {
 
 function rebuildPool(item) {
   pool.push(item);
+  const launchers = pool.filter(x => x.res.launchF > 0);
+  const src = launchers.length > 0 ? launchers : pool;
   const keep = new Map();
   const addTop = (arr, k) => {
     for (const x of arr.slice(0, k)) {
@@ -212,8 +214,8 @@ function rebuildPool(item) {
       if (!keep.has(key)) keep.set(key, x);
     }
   };
-  addTop([...pool].sort((a, b) => b.res.score - a.res.score), 16);
-  addTop([...pool].filter(x => x.res.launchF > 0).sort((a, b) => b.res.launchV - a.res.launchV), 6);
+  addTop([...src].sort((a, b) => b.res.score - a.res.score), 16);
+  addTop([...launchers].sort((a, b) => b.res.launchV - a.res.launchV), 6);
   pool = Array.from(keep.values());
 }
 
@@ -226,7 +228,7 @@ function broadcast() {
 }
 
 for (let i = 0; i < N_WORKERS; i++) {
-  const w = new Worker(new URL(import.meta.url), { workerData: { wid: i, startF: START_FRAME } });
+  const w = new Worker(new URL(import.meta.url), { argv: process.argv.slice(2), workerData: { wid: i, startF: START_FRAME } });
   w.on("message", (msg) => {
     if (msg.type === "stat") {
       totalEvals += msg.evals; totalHits += msg.hits;

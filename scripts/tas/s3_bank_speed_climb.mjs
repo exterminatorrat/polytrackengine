@@ -284,6 +284,7 @@ function broadcastPool() {
 
 for (let i = 0; i < N_WORKERS; i++) {
   const w = new Worker(new URL(import.meta.url), {
+    argv: process.argv.slice(2),
     workerData: { wid: i, seedSegs, startF: START_FRAME },
   });
   w.on("message", (msg) => {

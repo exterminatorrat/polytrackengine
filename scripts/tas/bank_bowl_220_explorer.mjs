@@ -265,7 +265,7 @@ function broadcast() {
 }
 
 for (let i = 0; i < N_WORKERS; i++) {
-  const w = new Worker(new URL(import.meta.url), { workerData: { wid: i, startF: START_FRAME } });
+  const w = new Worker(new URL(import.meta.url), { argv: process.argv.slice(2), workerData: { wid: i, startF: START_FRAME } });
   w.on("message", (msg) => {
     if (msg.type === "stat") {
       totalEvals += msg.evals; totalExits += msg.exits;

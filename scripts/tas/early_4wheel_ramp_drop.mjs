@@ -11,8 +11,8 @@ const SEED_PATH = process.argv[2] || path.join(REPO, "replays/summer1_cp1_9.451s
 const START_FRAME = Number(process.argv[3] || 3400); // before pre-CP0 right-curb kiss -> full freedom over curb angle, crest roll, and early 4-wheel downhill ramp landing!
 const N_WORKERS = Number(process.argv[4] || 4);      // 4 cores = ~75% MacBook
 const DURATION_SEC = Number(process.argv[5] || 180);
-const MAX_RAMP_F = 6400;
-const TARGET_X = 25.0; // bottom of the downhill ramp (going in -x direction from x=246 -> x=25)
+const MAX_RAMP_F = 6800;
+const TARGET_X = 65.0; // lower downhill ramp (going in -x direction from x=219 -> x=65, y=55.3 -> y=12.8)
 const OUT_DIR = path.join(REPO, "runs/early_ramp");
 
 const VALID_MASKS = [1, 3, 9, 5, 7, 13, 0, 2, 8];
@@ -59,15 +59,15 @@ function evalRamp(sim, carId, baseSnap, startPos, startF, segs, recordRec = null
     px = x; py = y; pz = z;
 
     if (y < minY) minY = y;
-    if (y < 0.22 || y > 40 || z < -25 || z > 25) break;
+    if (y < 0.22 || y > 75 || z < -25 || z > 25) break;
     if (cp0F === -1 && s.nextCheckpointIndex >= 1) { cp0F = f + 1; cp0V = s.speedKmh; }
     if (cp0F > 0 && landF === -1 && f > 4600 && (s.wheelsInContact >= 4 || (s.wheelContactCount >= 4))) {
       landF = f + 1;
     }
     if (f + 1 === 5500) v5500 = s.speedKmh;
     if (cp0F > 0 && x <= TARGET_X) {
-      // Must be cleanly on-track at the bottom of the downhill ramp
-      if (Math.abs(z) <= 10.5 && y >= 0.25 && y <= 6.0) {
+      // Must be cleanly on-track on the lower downhill ramp
+      if (Math.abs(z) <= 10.5 && y >= 9.0 && y <= 16.5) {
         reachF = f + 1; reachV = s.speedKmh; reachZ = z;
       }
       break;
@@ -229,7 +229,7 @@ function broadcastPool() {
 }
 
 for (let i = 0; i < N_WORKERS; i++) {
-  const w = new Worker(new URL(import.meta.url), { workerData: { wid: i, seedSegs, startF: START_FRAME } });
+  const w = new Worker(new URL(import.meta.url), { argv: process.argv.slice(2), workerData: { wid: i, seedSegs, startF: START_FRAME } });
   w.on("message", (msg) => {
     if (msg.type === "stat") {
       totalEvals += msg.evals; totalHits += msg.hits;
