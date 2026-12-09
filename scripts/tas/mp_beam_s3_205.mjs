@@ -77,10 +77,10 @@ if (process.env.BEAM205_WORKER === "1") {
           if (y < 0.22 || y > 48 || x < -335 || z < -165) return { ok: false };
           if (cp1F === -1 && s.nextCheckpointIndex >= 2) {
             cp1F = f; cp1V = s.speedKmh;
-            if (cp1F > 9485 || cp1V < 294.0 || cp1V > 328.0) return { ok: false };
+            if (cp1F > 9500 || cp1V < 285.0 || cp1V > 332.0) return { ok: false };
           }
           if (cp1F > 0 && x < -205 && s.speedKmh < minV) minV = s.speedKmh;
-          if (cp1F > 0 && z <= -65.0 && x < -215 && y >= 17.5 && y <= 27.0 && s.speedKmh >= 196.0 && minV >= 194.0) {
+          if (cp1F > 0 && z <= -65.0 && x < -215 && y >= 16.5 && y <= 27.5 && s.speedKmh >= 190.0 && minV >= 188.0) {
             return { ok: true, apexF: f, apexV: s.speedKmh, apexY: y, cp1F, cp1V, minV };
           }
           return null;
@@ -120,10 +120,10 @@ if (process.env.BEAM205_WORKER === "1") {
             if (y < 0.22 || y > 48 || x < -335 || z < -165) return { ok: false };
             if (x < -205 && s.speedKmh < minV) minV = s.speedKmh;
             if (x >= -210 && x <= -165 && y < 12.5 && z < leftZ) leftZ = z;
-            if (x >= -185 && z <= -132 && z >= -146.5 && y < 12.3) {
+            if (x >= -185 && z <= -125 && z >= -146.5 && y < 12.5) {
               const q = s.quaternion;
               const fx = 2 * (q.x * q.z + q.w * q.y);
-              if (fx > 0.65 && s.speedKmh >= 212 && minV >= 192) {
+              if (fx > 0.50 && s.speedKmh >= 204 && minV >= 186) {
                 return { ok: true, exitF: f, exitV: s.speedKmh, exitZ: z, fx, minV, leftZ };
               }
               return { ok: false };
