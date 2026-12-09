@@ -7,8 +7,8 @@ import { ReplayRecorder } from "../../sim/replay.mjs";
 const REPO = path.resolve(".");
 const ASSET_DIR = path.join(REPO, "vendor/polytrack/0.6.3");
 const TRACK_PATH = path.join(ASSET_DIR, "tracks/official/summer1.track");
-const OPENER_PATH = path.join(REPO, "replays/summer1_cp1_9.457s.replay");
-const PB_PATH = path.join(REPO, "runs/m4_pb_22.114s.replay");
+const OPENER_PATH = process.argv[5] || path.join(REPO, "replays/summer1_cp1_9.451s.replay");
+const PB_PATH = process.argv[6] || path.join(REPO, "replays/summer1_wr_21.957s.replay");
 const START_FRAME = Number(process.argv[2] || 8720); // late-brake window (~740ms before 9457ms CP1 -> minimal time loss!)
 const N_WORKERS = Number(process.argv[3] || 4);      // 4 cores = ~75% MacBook
 const DURATION_SEC = Number(process.argv[4] || 240);
@@ -241,7 +241,7 @@ if (!isMainThread) {
   }
   console.log(`Late-Brake Shoot & Snap (${N_WORKERS} cores = ~75% MacBook) | f=${START_FRAME} | Target: z=${target.z.toFixed(2)}, yaw=${target.yaw.toFixed(2)}, v=${target.v.toFixed(1)}`);
 
-  const shotCachePath = path.join(REPO, "runs/late_brake_9489_shot.json");
+  const shotCachePath = path.join(REPO, "runs/late_brake_9451_shot.json");
   let bestShot;
   if (fs.existsSync(shotCachePath)) {
     bestShot = JSON.parse(fs.readFileSync(shotCachePath, "utf8"));
@@ -302,7 +302,7 @@ if (!isMainThread) {
             if (vRes.finishF < 22114) {
               const allName = `m4_pb_${(vRes.finishF/1000).toFixed(3)}s.replay`;
               fs.writeFileSync(path.join(REPO, "runs", allName), repStr);
-              fs.writeFileSync(path.join(REPO, "replays", "summer1_wr_latest.replay"), repStr);
+              if (vr.finishF < 21957) fs.writeFileSync(path.join(REPO, "replays", "summer1_wr_latest.replay"), repStr);
               console.log(`  💾🔥🔥 SAVED NEW ALL-TIME WR -> runs/${allName} (verified ${(vRes.finishF/1000).toFixed(3)}s, minY=${vRes.minY.toFixed(3)})!!`);
             }
           }

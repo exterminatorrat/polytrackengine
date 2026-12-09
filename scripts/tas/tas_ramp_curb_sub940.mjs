@@ -83,8 +83,8 @@ function mutateSegs(inSegs, rng, mode) {
       const idx = Math.floor(rng() * (segs.length - 1));
       const maxDd = mode === "macro" ? 6.5 : 0.8;
       const dd = (rng() * 2 - 1) * maxDd;
-      const lo = idx === 0 ? 0.5 : segs[idx - 1].dEnd + 0.08;
-      const hi = idx === segs.length - 2 ? 600.0 : segs[idx + 1].dEnd - 0.08;
+      const lo = idx === 0 ? 0.005 : segs[idx - 1].dEnd + 0.005;
+      const hi = idx === segs.length - 2 ? 900.0 : segs[idx + 1].dEnd - 0.005;
       if (hi > lo) segs[idx].dEnd = Math.max(lo, Math.min(hi, segs[idx].dEnd + dd));
     } else if (r < 0.64 && segs.length > 4) {
       // Block shift so early curb/crest tweaks don't desync the chicane!
@@ -108,12 +108,12 @@ function mutateSegs(inSegs, rng, mode) {
       segs.splice(Math.floor(rng() * (segs.length - 1)), 1);
     }
   }
-  let prev = 0.2;
+  let prev = 0.002;
   for (let i = 0; i < segs.length - 1; i++) {
-    if (segs[i].dEnd < prev + 0.08) segs[i].dEnd = prev + 0.08;
+    if (segs[i].dEnd < prev + 0.005) segs[i].dEnd = prev + 0.005;
     prev = segs[i].dEnd;
   }
-  segs[segs.length - 1].dEnd = Math.max(prev + 100, 600);
+  segs[segs.length - 1].dEnd = Math.max(prev + 100, 900);
   const clean = [];
   for (const s of segs) {
     if (clean.length && clean[clean.length - 1].mask === s.mask) clean[clean.length - 1].dEnd = s.dEnd;
