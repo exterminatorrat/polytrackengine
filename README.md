@@ -36,14 +36,17 @@ segment-by-segment TAS optimiser, and a WebGL2 replay viewer.
 
 ## Results
 
-Summer 1 (the default track). Every time below is measured by re-simulating the committed `.replay` at 1&nbsp;kHz;
-checkpoint splits are game frames, not video frames.
+Summer 1 (the default track). Every time below is measured by re-simulating the committed replay at 1&nbsp;kHz;
+checkpoint splits are game frames, and the speeds are the car's speed through each checkpoint.
 
-| Run | Time | CP1 | CP2 | CP3 | Top speed | Input toggles |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| **This repo** (`replays/summer1_wr_21.957s.replay`) | **21.957 s** | 4.079 s @ 186.0 | 9.489 s @ 300.3 | 14.724 s @ 247.9 | 337.8 km/h | 220 |
-| [Human in-game WR](https://nickita.org/polytrack-tas/) (`summer1_wr_22.115s.replay`) | 22.115 s | 4.079 s @ 186.0 | 9.600 s @ 300.3 | 14.867 s @ 241.5 | 321.6 km/h | 252 |
-| TAS WR ([wjairplane](https://wjairplane.com/projects/polytrack-tas/)) | 21.823 s | — | — | — | — | — |
+| Run | Time | CP1 | CP2 | CP3 | Top speed |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| **This repo** | **21.957 s** | 4.079 s | 9.489 s | 14.724 s | 337.8 km/h |
+| [Human in-game WR](https://nickita.org/polytrack-tas/) | 22.115 s | 4.079 s | 9.600 s | 14.867 s | 321.6 km/h |
+| TAS WR ([wjairplane](https://wjairplane.com/projects/polytrack-tas/)) | 21.823 s | — | — | — | — |
+
+The two laps on disk are `replays/summer1_wr_21.957s.replay` and `replays/summer1_wr_22.115s.replay`; the
+21.957&nbsp;s lap is 220 input toggles over 21,957 physics ticks.
 
 The lap gains its time after CP1: an identical launch, then 111&nbsp;ms ahead by CP2 and 143&nbsp;ms ahead by
 CP3 while carrying 6.4&nbsp;km/h more speed. The remaining gap to the TAS record is 0.134&nbsp;s. Published
@@ -56,7 +59,7 @@ flowchart TB
   CDN["PolyTrack 0.6.3 CDN"] -->|"npm run fetch:polytrack"| VENDOR["vendor/ · WASM · GLB · collision meshes"]
   VENDOR --> ENGINE["sim/engine.mjs · 1 kHz WASM · snapshots"]
   ENGINE --> CODECS["track · replay · geometry"]
-  CODECS -->|"91 observations · 12 actions"| ENV["worker_server.mjs + env/"]
+  CODECS --> ENV["worker_server.mjs + env/<br/>91 obs · 12 actions"]
   ENV --> TRAIN["PPO · IQN · BC"]
   TRAIN --> PB["replays/*.replay · exact 1 ms toggles"]
   PB --> TAS["bruteforce.py · segment beam search"]
