@@ -67,8 +67,8 @@ function sampleOffset(offsets, frac01) {
 function evalRacingLine(sim, carId, baseSnap, spine, seedT, vec, cutoffF = 22300, recordRec = null) {
   sim.restore(baseSnap);
   const offsets = vec.slice(0, KNOTS);
-  const lookScale = Math.max(0.5, Math.min(2.0, 1.0 + vec[KNOTS] * 0.4));
-  const steerGain = Math.max(0.4, Math.min(3.5, 1.8 + vec[KNOTS + 1] * 0.8));
+  const lookScale = Math.max(0.4, Math.min(2.0, 1.0 + vec[KNOTS] * 0.4));
+  const steerGain = Math.max(0.5, Math.min(8.0, 4.0 + vec[KNOTS + 1] * 1.5));
 
   const nPts = spine.length;
   const totalS = spine[nPts - 1].s;
@@ -114,11 +114,11 @@ function evalRacingLine(sim, carId, baseSnap, spine, seedT, vec, cutoffF = 22300
         // Positive => target is to the RIGHT (or LEFT — let's check sign: fwd=(0,1), target=(-1,0) -> fx*0 - 1*(-1) = +1)
         // Wait: in PolyTrack, car right vector is (-fz, fx) or (fz, -fx)?
         // Cross(fwd, toTarget).y = fz * dx - fx * dz
-        const rx = -fz, rz = fx; // left/right check: right turn decreases yaw in right-handed Y-up -> right = (-fz, fx)
+        const rx = -fz, rz = fx;
         const latSin = (rx * dx + rz * dz) / dLen;
         const steerCmd = Math.max(-1, Math.min(1, latSin * steerGain));
 
-        if (f % 2 === 0) {
+        if (f % 5 === 0) {
           err += steerCmd;
           if (err >= 0.5) { dir = 1; err -= 1.0; }
           else if (err <= -0.5) { dir = -1; err += 1.0; }
