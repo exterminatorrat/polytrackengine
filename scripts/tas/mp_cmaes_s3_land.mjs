@@ -23,7 +23,7 @@ const OUT_DIR = path.join(REPO, "runs/cmaes_land", OUT_TAG);
 
 const CTRL_END_F = 15750; // controls active from START_FRAME .. 15750 (through Jump-2 ramp takeoff!)
 const K_STEER = 36;
-const K_THROT = 12;
+const K_THROT = 0; // Lock exact base throttle/brake so Jump-2 never loses speed into the gap!
 const N = K_STEER + K_THROT;
 const CTRL_SPAN = CTRL_END_F - START_FRAME;
 
@@ -69,15 +69,17 @@ function evalLand(sim, carId, baseSnap, baseArr, startF, xVec, recordRec = null)
 
       let up = baseUp[idxDt] === 1;
       let down = baseDown[idxDt] === 1;
-      const posT = Math.min(K_THROT - 1, Math.max(0, (dt / CTRL_SPAN) * (K_THROT - 1)));
-      const t0 = Math.floor(posT), t1 = Math.min(K_THROT - 1, t0 + 1), fracT = posT - t0;
-      const db = xVec[K_STEER + t0] * (1 - fracT) + xVec[K_STEER + t1] * fracT;
-      if (Math.abs(db) > 1e-9 || Math.abs(errT) > 1e-9) {
-        const targetT = Math.max(-1, Math.min(1, baseThrot[idxDt] + db));
-        errT += targetT;
-        if (errT >= 0.5) { up = true; down = false; errT -= 1.0; }
-        else if (errT <= -0.5) { up = false; down = true; errT += 1.0; }
-        else { up = false; down = false; }
+      if (K_THROT > 0) {
+        const posT = Math.min(K_THROT - 1, Math.max(0, (dt / CTRL_SPAN) * (K_THROT - 1)));
+        const t0 = Math.floor(posT), t1 = Math.min(K_THROT - 1, t0 + 1), fracT = posT - t0;
+        const db = xVec[K_STEER + t0] * (1 - fracT) + xVec[K_STEER + t1] * fracT;
+        if (Math.abs(db) > 1e-9 || Math.abs(errT) > 1e-9) {
+          const targetT = Math.max(-1, Math.min(1, baseThrot[idxDt] + db));
+          errT += targetT;
+          if (errT >= 0.5) { up = true; down = false; errT -= 1.0; }
+          else if (errT <= -0.5) { up = false; down = true; errT += 1.0; }
+          else { up = false; down = false; }
+        }
       }
       c = { up, down, right: dir === 1, left: dir === -1, reset: false };
     } else {
@@ -294,6 +296,10 @@ if (process.env.CMA_WORKER === "1") {
     if (lands === 0) {
       for (let i = 0; i < N; i++) mean[i] = 0.5 * mean[i] + 0.5 * bestX[i];
       sigma = Math.max(0.002, sigma * 0.78);
+      if (gen % 20 === 0) {
+        const dt = (Date.now() - t0) / 1000;
+        console.log(`[gen ${gen}/${GENS} | ${dt.toFixed(1)}s | ${(gen*lambda/dt).toFixed(0)}/s] lands=0/${lambda} | bestFit=${bestFit.toFixed(1)} | sigma=${sigma.toFixed(4)}`);
+      }
       continue;
     }
 
