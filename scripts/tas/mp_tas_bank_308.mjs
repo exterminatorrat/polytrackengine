@@ -102,7 +102,7 @@ function evalRecipe(sim, carId, baseSnap, startF, segs, recordRec = null) {
   let cp1F = -1, cp1V = 0, minBankV = 999, minZLeft = 0;
   let exitF = -1, exitV = 0, cp2F = -1, cp2V = 0, cp2X = 0;
   let launchF = -1, launchV = 0, launchX = 0;
-  let maxBankProg = 0, maxPlatX = -250, maxRampZ = -999, minY = 999;
+  let maxBankProg = 0, minDistCp2 = 999, maxRampZ = -999, minY = 999;
 
   for (let f = startF; f < MAX_F; f++) {
     const dt = f - startF;
@@ -131,7 +131,10 @@ function evalRecipe(sim, carId, baseSnap, startF, segs, recordRec = null) {
         const fx = 2 * (q.x * q.z + q.w * q.y);
         if (fx > 0.65) { exitF = f + 1; exitV = s.speedKmh; }
       }
-      if (exitF > 0 && x > maxPlatX) maxPlatX = x;
+      if (exitF > 0 && cp2F === -1) {
+        const dCp2 = Math.hypot(x - (-100), z - (-93));
+        if (dCp2 < minDistCp2) minDistCp2 = dCp2;
+      }
       if (cp2F === -1 && s.nextCheckpointIndex >= 3) { cp2F = f + 1; cp2V = s.speedKmh; cp2X = x; }
       if (cp2F > 0) {
         if (z > maxRampZ) maxRampZ = z;
@@ -153,7 +156,7 @@ function evalRecipe(sim, carId, baseSnap, startF, segs, recordRec = null) {
   } else if (cp2F > 0) {
     score = 100000 + (maxRampZ + 95) * 150 + cp2V * 35 + (15000 - cp2F) * 10;
   } else if (exitF > 0) {
-    score = 50000 + (maxPlatX + 190) * 180 + exitV * 30 + (minBankV < 900 ? minBankV * 20 : 0);
+    score = 50000 + Math.max(0, 140 - minDistCp2) * 320 + exitV * 20 + (minBankV < 900 ? minBankV * 15 : 0);
   } else if (cp1F > 0) {
     score = maxBankProg * 120 + (minBankV < 900 ? minBankV * 15 : 0);
   }
