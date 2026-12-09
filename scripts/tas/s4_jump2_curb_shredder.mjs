@@ -11,7 +11,7 @@ const SEED_PATH = process.argv[2] || path.join(REPO, "runs/m4_pb_22.115s.replay"
 const START_FRAME = Number(process.argv[3] || 14750); // right before CP2 (14867ms) -> full freedom on right-corner CP2, Jump-2 lip cut, air pitch, and inner Final Deck curb!
 const N_WORKERS = Number(process.argv[4] || 4);      // 4 cores = ~75% of 6-core MacBook
 const DURATION_SEC = Number(process.argv[5] || 240);
-const MAX_FRAME = 22250;
+const MAX_FRAME = 22500;
 
 const VALID_MASKS = [1, 3, 9, 5, 7, 13, 0, 2, 8];
 function ctrlToMask(c) { return (c.up ? 1 : 0) | (c.right ? 2 : 0) | (c.down ? 4 : 0) | (c.left ? 8 : 0); }
@@ -203,8 +203,12 @@ if (!isMainThread) {
             const repStr = rec.serialize() + "\n";
             const name = `m4_pb_${(vr.finishF/1000).toFixed(3)}s.replay`;
             fs.writeFileSync(path.join(REPO, "runs", name), repStr);
-            fs.writeFileSync(path.join(REPO, "replays", "summer1_wr_latest.replay"), repStr);
-            console.log(`  💾 SAVED NEW WR -> runs/${name} & replays/summer1_wr_latest.replay!!`);
+            if (vr.finishF < 21996) {
+              fs.writeFileSync(path.join(REPO, "replays", "summer1_wr_latest.replay"), repStr);
+              console.log(`  💾 SAVED NEW ALL-TIME WR -> runs/${name} & replays/summer1_wr_latest.replay!!`);
+            } else {
+              console.log(`  💾 Saved -> runs/${name}`);
+            }
           }
         }
       } else if (msg.type === "diverse") {
