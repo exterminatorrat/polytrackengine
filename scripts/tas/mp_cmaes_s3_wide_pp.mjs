@@ -25,66 +25,74 @@ const START_FRAME = 9350;
 const PP_START = 12700; // switch to closed-loop pure-pursuit at U-turn exit
 const MAX_FRAME = 15850;
 const KNOT_STEP = 100;
-const N_STEER = Math.ceil((PP_START - START_FRAME) / KNOT_STEP) + 1; // 35 knots (9350..12750)
-// Plus 2 entry-brake shift params (s, e around 9382..9969) + 6 pure-pursuit params:
-//   [Kp1, Kp2, bxOff, bzOff, lipXOff, aimKick]
-const N_DIM = N_STEER + 2 + 6;
+const N_STEER = Math.ceil((PP_START - START_FRAME) / KNOT_STEP) + 1; // 35 residual steer knots (9350..12750)
+const N_PP = 6; // [Kp1, Kp2, bxOff, bzOff, lipXOff, aimKick]
 
-function extractSeed(toggles) {
-  const vec = new Float64Array(N_DIM);
-  for (let k = 0; k < N_STEER; k++) {
-    const f0 = START_FRAME + k * KNOT_STEP;
-    let sum = 0;
-    for (let f = f0; f < f0 + KNOT_STEP; f++) {
-      const c = ReplayRecorder.getControlsAtFrame(toggles, f);
-      sum += (c.right ? 1 : 0) - (c.left ? 1 : 0);
-    }
-    vec[k] = sum / KNOT_STEP;
+function extractBase(toggles) {
+  const span = PP_START - START_FRAME + 20;
+  const steer = new Int8Array(span);
+  const up = new Uint8Array(span);
+  const down = new Uint8Array(span);
+  const blocks = [];
+  let inBrk = false, bStart = 0, bUp = 0;
+  for (let i = 0; i < span; i++) {
+    const f = START_FRAME + i;
+    const c = ReplayRecorder.getControlsAtFrame(toggles, f);
+    steer[i] = (c.right ? 1 : 0) - (c.left ? 1 : 0);
+    up[i] = c.up ? 1 : 0;
+    down[i] = c.down ? 1 : 0;
+    if (c.down && !inBrk) { inBrk = true; bStart = f; bUp = up[i]; }
+    else if (!c.down && inBrk) { inBrk = false; if (f - bStart >= 15) blocks.push({ s: bStart, e: f, up: bUp }); }
   }
-  // Brake shift = 0 (starts at 9382..9969)
-  vec[N_STEER + 0] = 0.0;
-  vec[N_STEER + 1] = 0.0;
-  // Pure-pursuit defaults (normalized around 0)
-  vec[N_STEER + 2] = 0.0; // Kp1 = 2.5 + v*1.5
-  vec[N_STEER + 3] = 0.0; // Kp2 = 2.5 + v*1.5
-  vec[N_STEER + 4] = 0.0; // bx = -109.0 + v*6.0
-  vec[N_STEER + 5] = 0.0; // bz = -97.5 + v*6.0
-  vec[N_STEER + 6] = 0.0; // lipX = -102.0 + v*6.0
-  vec[N_STEER + 7] = 0.0; // aimKick on ramp = 0.35 + v*0.5
-  return vec;
+  if (inBrk) blocks.push({ s: bStart, e: PP_START, up: bUp });
+  return { steer, up, down, blocks: blocks.slice(0, 4) };
 }
 
-function evalCandidate(sim, carId, baseSnap, vec, rec = null) {
+function evalCandidate(sim, carId, baseSnap, base, vec, rec = null) {
   sim.restore(baseSnap);
   let accS = 0;
-  const brkS = 9382 + vec[N_STEER + 0] * 200;
-  const brkE = 9969 + vec[N_STEER + 1] * 250;
-  const Kp1 = Math.max(0.4, 2.6 + vec[N_STEER + 2] * 1.5);
-  const Kp2 = Math.max(0.4, 2.8 + vec[N_STEER + 3] * 1.5);
-  const bx = -109.0 + vec[N_STEER + 4] * 6.0;
-  const bz = -97.5 + vec[N_STEER + 5] * 6.0;
-  const lipX = -101.5 + vec[N_STEER + 6] * 5.0;
-  const aimKick = Math.max(-0.5, Math.min(1.0, 0.30 + vec[N_STEER + 7] * 0.5));
+  const nBlk = base.blocks.length;
+  const offPP = N_STEER + nBlk * 2;
+  const bs = new Float64Array(nBlk), be = new Float64Array(nBlk);
+  for (let b = 0; b < nBlk; b++) {
+    bs[b] = base.blocks[b].s + vec[N_STEER + b * 2] * 200;
+    be[b] = base.blocks[b].e + vec[N_STEER + b * 2 + 1] * 200;
+  }
+  const Kp1 = Math.max(0.4, 2.6 + vec[offPP + 0] * 1.5);
+  const Kp2 = Math.max(0.4, 2.6 + vec[offPP + 1] * 1.5);
+  const bx = -109.0 + vec[offPP + 2] * 6.0;
+  const bz = -97.5 + vec[offPP + 3] * 6.0;
+  const lipX = -101.5 + vec[offPP + 4] * 5.0;
+  const aimKick = Math.max(-0.5, Math.min(1.0, 0.25 + vec[offPP + 5] * 0.6));
 
   let cp2F = -1, cp2V = 0;
   let launchF = -1, launchV = 0, launchX = 0, launchVx = 0;
   let minY = 999, minZLeft = 999, maxProg = -9999;
   let prevX = -177.8, prevZ = -2.6;
+  let curPPSteer = 0;
 
   for (let f = START_FRAME; f < MAX_FRAME; f++) {
     let steer = 0;
-    let down = false;
+    let up = true, down = false;
 
     if (f < PP_START) {
       const i = f - START_FRAME;
       const kf = Math.min(N_STEER - 1.0001, i / KNOT_STEP);
       const k0 = Math.floor(kf);
       const frac = kf - k0;
-      steer = Math.max(-1, Math.min(1, vec[k0] * (1 - frac) + vec[k0 + 1] * frac));
-      if (f >= brkS && f < brkE) down = true;
+      const dSteer = vec[k0] * (1 - frac) + vec[k0 + 1] * frac;
+      steer = Math.max(-1, Math.min(1, base.steer[i] + dSteer));
+      up = !!base.up[i]; down = !!base.down[i];
+      if (nBlk > 0) {
+        let inOrig = false, inShift = false, shiftUp = false;
+        for (let b = 0; b < nBlk; b++) {
+          if (f >= base.blocks[b].s && f < base.blocks[b].e) inOrig = true;
+          if (f >= bs[b] && f < be[b]) { inShift = true; shiftUp = !!base.blocks[b].up; }
+        }
+        if (inShift) { down = true; up = shiftUp; }
+        else if (inOrig) { down = false; up = true; }
+      }
     } else {
-      // Closed-loop pure-pursuit using current position & velocity!
-      const sNow = sim.getCarState ? null : null; // use prev step state stored below
       steer = curPPSteer;
     }
 
@@ -93,7 +101,7 @@ function evalCandidate(sim, carId, baseSnap, vec, rec = null) {
     if (accS >= 0.5) { right = true; accS -= 1; }
     else if (accS <= -0.5) { left = true; accS += 1; }
 
-    const c = { up: !down, down, left, right };
+    const c = { up, down, left, right };
     const s = sim.step(carId, c, 1);
     if (rec) rec.recordFrame(c);
 
@@ -115,11 +123,10 @@ function evalCandidate(sim, carId, baseSnap, vec, rec = null) {
     const dx = tx - p.x, dz = tz - p.z;
     const err = Math.atan2(vx * dz - vz * dx, vx * dx + vz * dz);
     let ppSteer = Math.max(-1, Math.min(1, kp * err));
-    // On final Jump-2 ramp approach (z > -48 after CP2), blend aimKick to pull projX left
-    if (s.nextCheckpointIndex >= 3 && p.z > -48) {
+    if (s.nextCheckpointIndex >= 3 && p.z > -52) {
       ppSteer = Math.max(-1, Math.min(1, ppSteer + aimKick));
     }
-    var curPPSteer = ppSteer;
+    curPPSteer = ppSteer;
 
     // Dense progress
     let prog = -p.z;
@@ -160,13 +167,14 @@ if (process.env.MP_WORKER === "1") {
   const sim = await PolyTrackSim.create(ASSET_DIR);
   const carId = sim.createCar(sim.loadTrackFile(TRACK_PATH));
   const toggles = ReplayRecorder.deserialize(fs.readFileSync(SEED_PATH, "utf8").trim());
+  const base = extractBase(toggles);
   sim.resetCar(carId);
   for (let f = 0; f < START_FRAME; f++) sim.step(carId, ReplayRecorder.getControlsAtFrame(toggles, f), 1);
   const baseSnap = sim.snapshot();
 
   process.on("message", (msg) => {
     if (msg.type === "eval") {
-      const results = msg.batch.map(({ idx, vec }) => ({ idx, res: evalCandidate(sim, carId, baseSnap, vec) }));
+      const results = msg.batch.map(({ idx, vec }) => ({ idx, res: evalCandidate(sim, carId, baseSnap, base, vec) }));
       process.send({ type: "res", results });
     } else if (msg.type === "stop") {
       process.exit(0);
@@ -178,13 +186,15 @@ if (process.env.MP_WORKER === "1") {
   const sim0 = await PolyTrackSim.create(ASSET_DIR);
   const car0 = sim0.createCar(sim0.loadTrackFile(TRACK_PATH));
   const toggles = ReplayRecorder.deserialize(fs.readFileSync(SEED_PATH, "utf8").trim());
+  const base = extractBase(toggles);
   sim0.resetCar(car0);
   for (let f = 0; f < START_FRAME; f++) sim0.step(car0, ReplayRecorder.getControlsAtFrame(toggles, f), 1);
   const baseSnap = sim0.snapshot();
 
-  const mean = extractSeed(toggles);
-  const baseRes = evalCandidate(sim0, car0, baseSnap, mean);
-  console.log(`=== S3 WIDE-SWEEP + PURE-PURSUIT 1000Hz CMA-ES (${N_PROCS} procs) | N=${N_DIM} ===`);
+  const N_DIM = N_STEER + base.blocks.length * 2 + N_PP;
+  const mean = new Float64Array(N_DIM); // vec=0 => exact 9350..12700 + pure-pursuit exit (273+ km/h on Gen 0!)
+  const baseRes = evalCandidate(sim0, car0, baseSnap, base, mean);
+  console.log(`=== S3 WIDE-SWEEP + PURE-PURSUIT 1000Hz CMA-ES (${N_PROCS} procs) | N=${N_DIM} (${base.blocks.length} brk blocks) ===`);
   console.log(`  Seed=${path.basename(SEED_PATH)} | Base: CP2=${(baseRes.cp2F/1000).toFixed(3)}s@${baseRes.cp2V.toFixed(1)} Lip=${(baseRes.launchF/1000).toFixed(3)}s@${baseRes.launchV.toFixed(1)} projX=${baseRes.projX.toFixed(1)} leftZ=${baseRes.minZLeft.toFixed(1)} effCP2=${baseRes.effCP2.toFixed(1)}`);
 
   const LAMBDA = 48, MU = 24;
@@ -201,7 +211,7 @@ if (process.env.MP_WORKER === "1") {
   const cmu = Math.min(1 - c1, 2 * (muEff - 2 + 1 / muEff) / ((N_DIM + 2) ** 2 + muEff));
   const damps = 1 + 2 * Math.max(0, Math.sqrt((muEff - 1) / (N_DIM + 1)) - 1) + cs;
   const chiN = Math.sqrt(N_DIM) * (1 - 1 / (4 * N_DIM) + 1 / (21 * N_DIM * N_DIM));
-  let sigma = 0.14;
+  let sigma = 0.08;
   const pc = new Float64Array(N_DIM);
   const ps = new Float64Array(N_DIM);
   const C = new Float64Array(N_DIM).fill(1.0);
@@ -221,7 +231,7 @@ if (process.env.MP_WORKER === "1") {
       const c = ReplayRecorder.getControlsAtFrame(toggles, f);
       sim0.step(car0, c, 1); rec.recordFrame(c);
     }
-    evalCandidate(sim0, car0, baseSnap, vec, rec);
+    evalCandidate(sim0, car0, baseSnap, base, vec, rec);
     const str = rec.serialize() + "\n";
     fs.writeFileSync(path.join(OUT_DIR, fname), str);
     fs.writeFileSync(path.join(OUT_DIR, latestName), str);
@@ -243,9 +253,7 @@ if (process.env.MP_WORKER === "1") {
     for (let i = 0; i < LAMBDA; i++) {
       const x = new Float64Array(N_DIM);
       for (let d = 0; d < N_DIM; d++) {
-        const lo = d < N_STEER ? -1 : -2;
-        const hi = d < N_STEER ? 1 : 2;
-        x[d] = Math.max(lo, Math.min(hi, mean[d] + sigma * D[d] * randn()));
+        x[d] = Math.max(-2, Math.min(2, mean[d] + sigma * D[d] * randn()));
       }
       pop.push({ idx: i, vec: Array.from(x) });
     }
