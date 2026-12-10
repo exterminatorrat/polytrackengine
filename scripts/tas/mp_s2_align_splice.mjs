@@ -22,9 +22,10 @@ const GENS = Number(process.argv[6] || 250);
 const OUT_TAG = process.argv[7] || "s2_align";
 const OUT_DIR = path.join(REPO, "runs/s2_align", OUT_TAG);
 
-const TARGET_X = -100.0;
+const TARGET_X = -177.8; // Match right at CP1 AFTER 200ms of tailT controls so front-wheel steering angle is 100% synced!
+const HANDOFF_LEAD = 220; // Switch to tailT controls 220ms before tail's CP1
 const K_STEER = 18;
-const N_DIM = K_STEER;
+const N_DIM = K_STEER + 1; // 18 steer knots + 1 handoff frame shift (+-60ms)
 
 function getHeading(q) {
   return { fx: 2 * (q.x * q.z + q.w * q.y), fz: 1 - 2 * (q.x * q.x + q.y * q.y) };
@@ -58,26 +59,32 @@ function evalAlign(sim, carId, baseSnap, startPos, baseSteer, tailT, target, vec
   sim.restore(baseSnap);
   let pz = startPos.z, pfx = 0, pfz = 0, errS = 0;
   let hitF = -1, hitZ = 0, hitVz = 0, hitV = 0, hitFx = 0, hitFz = 0, hitDfx = 0, hitDfz = 0, minY = 999;
-  const spanF = target.f - START_F + 40;
+  const tailHandoffF = target.f - HANDOFF_LEAD;
+  const opHandoffF = Math.max(START_F + 200, Math.round(tailHandoffF - 12 + vec[K_STEER] * 60));
+  const spanF = opHandoffF - START_F;
 
-  for (let f = START_F; f < START_F + spanF + 120; f++) {
-    const dt = f - START_F;
-    const baseS = dt < baseSteer.length ? baseSteer[dt] : 0;
-    const pos = Math.min(K_STEER - 1, Math.max(0, (dt / spanF) * (K_STEER - 1)));
-    const i0 = Math.floor(pos), i1 = Math.min(K_STEER - 1, i0 + 1), fr = pos - i0;
-    const u = Math.max(-1, Math.min(1, baseS + vec[i0] * (1 - fr) + vec[i1] * fr));
-
-    let dir = 0;
-    if (u >= 0.999) { dir = 1; errS = 0; }
-    else if (u <= -0.999) { dir = -1; errS = 0; }
-    else if (Math.abs(u) < 1e-6) { dir = 0; errS = 0; }
-    else {
-      errS += u;
-      if (errS >= 0.5) { dir = 1; errS -= 1.0; }
-      else if (errS <= -0.5) { dir = -1; errS += 1.0; }
+  for (let f = START_F; f < opHandoffF + 400; f++) {
+    let c;
+    if (f < opHandoffF) {
+      const dt = f - START_F;
+      const baseS = dt < baseSteer.length ? baseSteer[dt] : 0;
+      const pos = Math.min(K_STEER - 1, Math.max(0, (dt / spanF) * (K_STEER - 1)));
+      const i0 = Math.floor(pos), i1 = Math.min(K_STEER - 1, i0 + 1), fr = pos - i0;
+      const u = Math.max(-1, Math.min(1, baseS + vec[i0] * (1 - fr) + vec[i1] * fr));
+      let dir = 0;
+      if (u >= 0.999) { dir = 1; errS = 0; }
+      else if (u <= -0.999) { dir = -1; errS = 0; }
+      else if (Math.abs(u) < 1e-6) { dir = 0; errS = 0; }
+      else {
+        errS += u;
+        if (errS >= 0.5) { dir = 1; errS -= 1.0; }
+        else if (errS <= -0.5) { dir = -1; errS += 1.0; }
+      }
+      c = { up: true, down: false, right: dir === 1, left: dir === -1, reset: false };
+    } else {
+      c = ReplayRecorder.getControlsAtFrame(tailT, tailHandoffF + (f - opHandoffF));
     }
-    const c = { up: true, down: false, right: dir === 1, left: dir === -1, reset: false };
-    const s = sim.step(carId, c, 1, 9500);
+    const s = sim.step(carId, c, 1, 9800);
     if (recordRec) recordRec.recordFrame(c);
 
     const { x, y, z } = s.position;
@@ -101,10 +108,10 @@ function evalAlign(sim, carId, baseSnap, startPos, baseSteer, tailT, target, vec
     + Math.hypot(hitDfx - target.dfx, hitDfz - target.dfz) * 400.0;
 
   let finF = -1, finV = 0;
-  // Whenever recording (or very close match), splice tailT!
-  if (stateErr < 60 || recordRec) {
-    for (let dt = 0; dt < 13600; dt++) {
-      const c = ReplayRecorder.getControlsAtFrame(tailT, target.f + dt);
+  if (stateErr < 120 || recordRec) {
+    const tailResumeF = tailHandoffF + (hitF - opHandoffF);
+    for (let dt = 0; dt < 13000; dt++) {
+      const c = ReplayRecorder.getControlsAtFrame(tailT, tailResumeF + dt);
       const s = sim.step(carId, c, 1, 22200);
       if (recordRec) recordRec.recordFrame(c);
       if (s.position.y < 0.22) break;
