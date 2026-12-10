@@ -108,18 +108,37 @@ function makeRng(seed) {
   };
 }
 
+function crossoverS3(a, b, rng) {
+  const dSplit = 60 + rng() * 340;
+  const out = [];
+  for (const s of a) {
+    if (s.dEnd < dSplit) out.push({ ...s });
+    else { out.push({ dEnd: dSplit, mask: s.mask }); break; }
+  }
+  for (const s of b) {
+    if (s.dEnd > dSplit + 0.2) out.push({ ...s });
+  }
+  if (out.length < 2) return a.map(s => ({ ...s }));
+  const clean = [];
+  for (const s of out) {
+    if (clean.length && clean[clean.length - 1].mask === s.mask) clean[clean.length - 1].dEnd = s.dEnd;
+    else clean.push(s);
+  }
+  return clean;
+}
+
 function mutateS3(inSegs, mode, rng) {
   const segs = inSegs.map(s => ({ ...s }));
   const nOps = mode === "macro" ? (1 + Math.floor(rng() * 3)) : 1;
   for (let op = 0; op < nOps; op++) {
     const r = rng();
-    if (r < 0.34 && segs.length > 2) {
+    if (r < 0.30 && segs.length > 2) {
       const idx = Math.floor(rng() * (segs.length - 1));
       const dd = (rng() * 2 - 1) * (mode === "macro" ? 9.0 : 0.85);
       const lo = idx === 0 ? 0.5 : segs[idx - 1].dEnd + 0.08;
       const hi = idx === segs.length - 2 ? 650.0 : segs[idx + 1].dEnd - 0.08;
       if (hi > lo) segs[idx].dEnd = Math.max(lo, Math.min(hi, segs[idx].dEnd + dd));
-    } else if (r < 0.58 && segs.length > 4) {
+    } else if (r < 0.50 && segs.length > 4) {
       const idx = Math.floor(rng() * (segs.length - 2));
       const dd = (rng() * 2 - 1) * (mode === "macro" ? 7.0 : 0.75);
       const lo = idx === 0 ? 0.5 : segs[idx - 1].dEnd + 0.08;
@@ -127,7 +146,28 @@ function mutateS3(inSegs, mode, rng) {
         const endK = rng() < 0.45 ? (segs.length - 1) : Math.min(segs.length - 1, idx + 2 + Math.floor(rng() * 14));
         for (let k = idx; k < endK; k++) segs[k].dEnd += dd;
       }
-    } else if (r < 0.76) {
+    } else if (r < 0.65 && segs.length < 110) {
+      // Micro-PWM tap insertion: insert a short 0.6-4.5m micro-steering tap (W inside WD/WA or WD/WA inside W)
+      const longIdxs = [];
+      for (let i = 0; i < segs.length - 1; i++) {
+        const prevD = i === 0 ? 0 : segs[i - 1].dEnd;
+        if (segs[i].dEnd - prevD > 6.0) longIdxs.push(i);
+      }
+      if (longIdxs.length > 0) {
+        const idx = longIdxs[Math.floor(rng() * longIdxs.length)];
+        const prevD = idx === 0 ? 0 : segs[idx - 1].dEnd;
+        const len = segs[idx].dEnd - prevD;
+        const tapLen = Math.min(len * 0.4, 0.6 + rng() * 4.0);
+        const tapStart = prevD + rng() * (len - tapLen - 0.4) + 0.2;
+        const origMask = segs[idx].mask;
+        const tapMask = origMask === 1 ? (rng() < 0.65 ? 3 : 9) : 1;
+        segs.splice(idx, 1,
+          { dEnd: tapStart, mask: origMask },
+          { dEnd: tapStart + tapLen, mask: tapMask },
+          { dEnd: segs[idx].dEnd, mask: origMask }
+        );
+      }
+    } else if (r < 0.78) {
       const slowIdxs = [];
       for (let i = 0; i < segs.length - 1; i++) if ((segs[i].mask & 4) || !(segs[i].mask & 1)) slowIdxs.push(i);
       if (slowIdxs.length > 0) {
@@ -192,8 +232,15 @@ if (process.env.MP_WORKER === "1") {
   const endTime = Date.now() + DURATION_SEC * 1000;
   let evals = 0, hits = 0;
   while (running && Date.now() < endTime) {
-    const parent = pool[Math.floor(rng() * pool.length)];
-    const cand = mutateS3(parent, rng() < 0.55 ? "macro" : "micro", rng);
+    let cand;
+    if (pool.length >= 2 && rng() < 0.22) {
+      const a = pool[Math.floor(rng() * pool.length)];
+      const b = pool[Math.floor(rng() * pool.length)];
+      cand = mutateS3(crossoverS3(a, b, rng), "micro", rng);
+    } else {
+      const parent = pool[Math.floor(rng() * pool.length)];
+      cand = mutateS3(parent, rng() < 0.50 ? "macro" : "micro", rng);
+    }
     const res = evalEffCP2(sim, carId, baseSnap, startPos, START_FRAME, cand);
     evals++;
     if (res.launchF > 0 && res.minY >= 0.22) {
