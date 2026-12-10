@@ -17,6 +17,7 @@ const TRACK_PATH = path.join(ASSET_DIR, "tracks/official/summer1.track");
 const SEED_PATH = process.argv[2] || path.join(REPO, "replays/summer1_wr_21.909s.replay");
 const OPENER_PATH = process.env.OPENER_PATH || SEED_PATH;
 const START_FRAME = Number(process.argv[3] || 8900);
+const OPENER_START_FRAME = Number(process.env.OPENER_START_FRAME || START_FRAME);
 const N_PROCS = Number(process.argv[4] || 16);
 const DURATION_SEC = Number(process.argv[5] || 300);
 const OUT_TAG = process.argv[6] || "effcp2";
@@ -52,7 +53,7 @@ function extractS3Segs(sim, carId, seedToggles, openerToggles, startF) {
   segs.push({ dEnd: lastArc + 150, mask: 1 });
 
   sim.resetCar(carId);
-  for (let f = 0; f < startF; f++) {
+  for (let f = 0; f < OPENER_START_FRAME; f++) {
     const s = sim.step(carId, ReplayRecorder.getControlsAtFrame(openerToggles, f), 1);
     prevX = s.position.x; prevY = s.position.y; prevZ = s.position.z;
   }
@@ -249,7 +250,7 @@ if (process.env.MP_WORKER === "1") {
       const parent = pool[Math.floor(rng() * pool.length)];
       cand = mutateS3(parent, rng() < 0.50 ? "macro" : "micro", rng);
     }
-    const res = evalEffCP2(sim, carId, baseSnap, startPos, START_FRAME, cand);
+    const res = evalEffCP2(sim, carId, baseSnap, startPos, OPENER_START_FRAME, cand);
     evals++;
     if (res.launchF > 0 && res.minY >= 0.22) {
       hits++;
@@ -272,9 +273,9 @@ if (process.env.MP_WORKER === "1") {
   const toggles = ReplayRecorder.deserialize(fs.readFileSync(SEED_PATH, "utf8").trim());
   const openerToggles = ReplayRecorder.deserialize(fs.readFileSync(OPENER_PATH, "utf8").trim());
   const { segs: seedSegs, startPos, baseSnap } = extractS3Segs(sim0, car0, toggles, openerToggles, START_FRAME);
-  const baseRes = evalEffCP2(sim0, car0, baseSnap, startPos, START_FRAME, seedSegs);
+  const baseRes = evalEffCP2(sim0, car0, baseSnap, startPos, OPENER_START_FRAME, seedSegs);
 
-  console.log(`=== Arc-Length effCP2 + Left-Wall Hugger (${N_PROCS} procs) | f=${START_FRAME} | ${DURATION_SEC}s ===`);
+  console.log(`=== Arc-Length effCP2 + Left-Wall Hugger (${N_PROCS} procs) | seedF=${START_FRAME} openerF=${OPENER_START_FRAME} | ${DURATION_SEC}s ===`);
   console.log(`  Opener=${path.basename(OPENER_PATH)} | Seed=${path.basename(SEED_PATH)} | Segs=${seedSegs.length} | Base: CP1=${(baseRes.cp1F/1000).toFixed(3)}s CP2=${(baseRes.cp2F/1000).toFixed(3)}s@${baseRes.cp2V.toFixed(1)} | Lip=${(baseRes.launchF/1000).toFixed(3)}s@${baseRes.launchV.toFixed(1)} | leftZ=${baseRes.minZLeft.toFixed(1)} | effCP2=${baseRes.effCP2.toFixed(1)}`);
 
   let bestEff = baseRes.effCP2;
@@ -284,11 +285,11 @@ if (process.env.MP_WORKER === "1") {
   function saveReplay(segs, fname, latestName = "best_effcp2.replay") {
     const rec = new ReplayRecorder();
     sim0.resetCar(car0);
-    for (let f = 0; f < START_FRAME; f++) {
+    for (let f = 0; f < OPENER_START_FRAME; f++) {
       const c = ReplayRecorder.getControlsAtFrame(openerToggles, f);
       sim0.step(car0, c, 1); rec.recordFrame(c);
     }
-    evalEffCP2(sim0, car0, baseSnap, startPos, START_FRAME, segs, rec);
+    evalEffCP2(sim0, car0, baseSnap, startPos, OPENER_START_FRAME, segs, rec);
     const str = rec.serialize() + "\n";
     fs.writeFileSync(path.join(OUT_DIR, fname), str);
     fs.writeFileSync(path.join(OUT_DIR, latestName), str);
