@@ -95,12 +95,12 @@ function evalAlign(sim, carId, baseSnap, startPos, baseSteer, tailT, target, vec
 
   const stateErr = Math.abs(hitZ - target.z) * 500.0
     + Math.abs(hitVz - target.vz) * 60.0
-    + Math.abs(hitV - target.v) * 45.0
+    + Math.abs(hitV - target.v) * 15.0
     + Math.hypot(hitFx - target.fx, hitFz - target.fz) * 2000.0;
 
   let finF = -1, finV = 0;
-  // Whenever state match is close (or recording), test full-lap splice with tailT!
-  if (stateErr < 180 || recordRec) {
+  // Whenever recording (or very close match), splice tailT!
+  if (stateErr < 60 || recordRec) {
     for (let dt = 0; dt < 13600; dt++) {
       const c = ReplayRecorder.getControlsAtFrame(tailT, target.f + dt);
       const s = sim.step(carId, c, 1, 22200);
@@ -246,11 +246,11 @@ if (process.env.S2A_WORKER === "1") {
   const t0 = Date.now();
   let totalEvals = 0;
 
-  function saveWR(vec) {
+  function saveWR(vec, fname = null) {
     const rec = new ReplayRecorder();
     for (let f = 0; f < START_F; f++) rec.recordFrame(ReplayRecorder.getControlsAtFrame(openerT, f));
     const vr = evalAlign(sim, carId, baseSnap, startPos, baseSteer, tailT, target, vec, rec);
-    const fn = `s2a_${(vr.finF / 1000).toFixed(3)}s.replay`;
+    const fn = fname || `s2a_${(vr.finF / 1000).toFixed(3)}s.replay`;
     fs.writeFileSync(path.join(OUT_DIR, fn), rec.serialize());
     fs.writeFileSync(path.join(OUT_DIR, "best_s2a.replay"), rec.serialize());
     return vr;
@@ -297,8 +297,9 @@ if (process.env.S2A_WORKER === "1") {
       bestFin = top.res.finF;
       const vr = saveWR(top.vec);
       console.log(`🏆🔥 [gen ${gen}] NEW ALIGNED WR: ${(vr.finF/1000).toFixed(3)}s @ ${vr.finV.toFixed(1)} | hitF=${vr.hitF} (vs ${target.f}) err=${vr.stateErr.toFixed(1)} | sig=${sigma.toFixed(4)}`);
-    } else if (top.res.stateErr < bestErr - 10) {
+    } else if (top.res.stateErr < bestErr - 2) {
       bestErr = top.res.stateErr;
+      saveWR(top.vec, "best_err.replay");
       console.log(`🎯 [gen ${gen}] err=${bestErr.toFixed(1)} | hitF=${top.res.hitF} z=${top.res.hitZ.toFixed(2)} vz=${top.res.hitVz.toFixed(1)} v=${top.res.hitV.toFixed(1)} | sig=${sigma.toFixed(4)}`);
     }
 
