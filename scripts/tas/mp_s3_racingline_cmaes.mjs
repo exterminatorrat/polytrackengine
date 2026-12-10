@@ -35,31 +35,31 @@ function buildS3Spine(sim, carId, toggles, startF) {
     const s = sim.step(carId, ReplayRecorder.getControlsAtFrame(toggles, f), 1);
     px = s.position.x; py = s.position.y; pz = s.position.z;
   }
-  const pts = [{ s: 0, x: px, y: py, z: pz }];
-  let arc = 0, brakeStart = -1, brakeDist = 0;
+  const pts = [{ s: 0, x: px, y: py, z: pz, up: true, down: false }];
+  let arc = 0, brakeStart = -1, brakeEnd = -1;
   for (let f = startF; f < MAX_LAUNCH_F; f++) {
     const c = ReplayRecorder.getControlsAtFrame(toggles, f);
     const s = sim.step(carId, c, 1);
     const { x, y, z } = s.position;
     const stepD = Math.hypot(x - px, y - py, z - pz);
-    if (arc < 160 && c.down) {
+    if (arc < 180 && (c.down || !c.up)) {
       if (brakeStart < 0) brakeStart = arc;
-      brakeDist += stepD;
+      brakeEnd = arc;
     }
     arc += stepD;
     px = x; py = y; pz = z;
     if (arc - pts[pts.length - 1].s >= 1.5 || (s.nextCheckpointIndex >= 3 && z >= -15.0)) {
-      pts.push({ s: arc, x, y, z });
+      pts.push({ s: arc, x, y, z, up: c.up, down: c.down });
     }
     if (s.nextCheckpointIndex >= 3 && z >= -15.0) break;
   }
-  // Extend spine 30m straight past Jump-2 lip so lookahead never runs out!
+  // Extend spine 40m straight past Jump-2 lip so lookahead never runs out!
   const last = pts[pts.length - 1];
   const prev = pts[Math.max(0, pts.length - 4)];
   const edx = last.x - prev.x, edz = last.z - prev.z;
   const elen = Math.hypot(edx, edz) || 1;
-  for (let k = 1; k <= 20; k++) {
-    pts.push({ s: last.s + k * 2.0, x: last.x + (edx / elen) * k * 2.0, y: last.y, z: last.z + (edz / elen) * k * 2.0 });
+  for (let k = 1; k <= 25; k++) {
+    pts.push({ s: last.s + k * 2.0, x: last.x + (edx / elen) * k * 2.0, y: last.y, z: last.z + (edz / elen) * k * 2.0, up: true, down: false });
   }
   // Smooth tangent & right-normal (in PolyTrack XZ: facing +Z -> right is -X -> rx = -tz, rz = tx)
   for (let i = 0; i < pts.length; i++) {
@@ -76,7 +76,7 @@ function buildS3Spine(sim, carId, toggles, startF) {
     pts,
     totalS: last.s,
     brakeStart: brakeStart >= 0 ? brakeStart : 65,
-    brakeLen: Math.min(12, brakeDist > 1 ? brakeDist * 0.5 : 8),
+    brakeLen: brakeStart >= 0 ? Math.max(5, brakeEnd - brakeStart) : 30,
   };
 }
 
@@ -108,15 +108,15 @@ function evalRacingLineS3(sim, carId, baseSnap, startPos, startF, spineInfo, vec
   const nPts = pts.length;
 
   // vec[0..K_KNOTS-1]: lateral offset in meters (* 4.0m scale -> +-10m)
-  // vec[K_KNOTS+0]: brakeStart shift (* 30m)
-  // vec[K_KNOTS+1]: brakeLen shift (* 30m, clamped >= 0 -> can strip braking completely!)
-  // vec[K_KNOTS+2]: lookahead scale (base 18m + vec*8m, clamped [8, 34])
-  // vec[K_KNOTS+3]: steer gain (base 4.5 + vec*2.0, clamped [1.5, 10.0])
-  const bStart = Math.max(0, brakeStart + vec[K_KNOTS] * 30.0);
-  const bLen = Math.max(0, brakeLen + vec[K_KNOTS + 1] * 30.0);
-  const bEnd = bStart + bLen;
-  const lookM = Math.max(8.0, Math.min(34.0, 18.0 + vec[K_KNOTS + 2] * 8.0));
-  const steerGain = Math.max(1.5, Math.min(10.0, 4.5 + vec[K_KNOTS + 3] * 2.0));
+  // vec[K_KNOTS+0]: brake query shift in meters (* 25m)
+  // vec[K_KNOTS+1]: brake cutoff fraction (1.0 + vec*0.5 -> 0 strips all braking, 1.0 = exact spine braking)
+  // vec[K_KNOTS+2]: lookahead distance (base 32m + vec*10m, clamped [12, 48])
+  // vec[K_KNOTS+3]: steer gain (base 5.0 + vec*2.0, clamped [1.8, 10.0])
+  const bShift = vec[K_KNOTS] * 25.0;
+  const bKeep = Math.max(0, Math.min(1.5, 1.0 + vec[K_KNOTS + 1] * 0.5));
+  const bCutoffS = brakeStart + brakeLen * bKeep;
+  const lookM = Math.max(12.0, Math.min(48.0, 32.0 + vec[K_KNOTS + 2] * 10.0));
+  const steerGain = Math.max(1.8, Math.min(10.0, 5.0 + vec[K_KNOTS + 3] * 2.0));
 
   let px = startPos.x, py = startPos.y, pz = startPos.z;
   let vx = startPos.vx, vz = startPos.vz;
@@ -167,8 +167,17 @@ function evalRacingLineS3(sim, carId, baseSnap, startPos, startF, spineInfo, vec
     if (errSteer >= 0.5) { dir = 1; errSteer -= 1.0; }
     else if (errSteer <= -0.5) { dir = -1; errSteer += 1.0; }
 
-    const inBrake = bLen > 0.5 && curS >= bStart && curS < bEnd;
-    const c = { up: true, down: inBrake, right: dir === 1, left: dir === -1, reset: false };
+    // Query spine throttle/brake at shifted arc-length (trimmed by bCutoffS)
+    let up = true, down = false;
+    const qS = curS + bShift;
+    if (qS <= bCutoffS && curS < 200) {
+      let qi = hint;
+      while (qi > 0 && pts[qi].s > qS) qi--;
+      while (qi < nPts - 1 && pts[qi].s < qS) qi++;
+      up = pts[qi].up;
+      down = pts[qi].down;
+    }
+    const c = { up, down, right: dir === 1, left: dir === -1, reset: false };
     const s = sim.step(carId, c, 1, MAX_LAUNCH_F);
     if (recordRec) recordRec.recordFrame(c);
 
@@ -221,7 +230,7 @@ function evalRacingLineS3(sim, carId, baseSnap, startPos, startF, spineInfo, vec
     fitness = 34000 - pts[hint].s * 10.0;
   }
 
-  return { fitness, predFin, valid, cp1F, cp2F, cp2V, cp2X, launchF, launchV, launchX, launchVx, projX, minZLeft, minY, bStart, bLen };
+  return { fitness, predFin, valid, cp1F, cp2F, cp2V, cp2X, launchF, launchV, launchX, launchVx, projX, minZLeft, minY, bKeep };
 }
 
 function jacobiEigen(A) {
@@ -404,7 +413,7 @@ if (process.env.S3_RL_WORKER === "1") {
       bestFit = top.res.fitness;
       bestVec = top.vec.slice();
       const vr = saveReplay(bestVec, `best_pred_${Math.round(bestPred)}.replay`);
-      console.log(`🔥 [gen ${gen}] NEW S3 RACING-LINE predFin=${vr.predFin.toFixed(1)}ms | CP1=${(vr.cp1F / 1000).toFixed(3)}s | CP2=${(vr.cp2F / 1000).toFixed(3)}s@${vr.cp2V.toFixed(1)} | Lip=${vr.launchV.toFixed(1)} projX=${vr.projX.toFixed(1)} leftZ=${vr.minZLeft.toFixed(1)} | brk=${vr.bLen.toFixed(1)}m | sig=${sigma.toFixed(4)}`);
+      console.log(`🔥 [gen ${gen}] NEW S3 RACING-LINE predFin=${vr.predFin.toFixed(1)}ms | CP1=${(vr.cp1F / 1000).toFixed(3)}s | CP2=${(vr.cp2F / 1000).toFixed(3)}s@${vr.cp2V.toFixed(1)} | Lip=${vr.launchV.toFixed(1)} projX=${vr.projX.toFixed(1)} leftZ=${vr.minZLeft.toFixed(1)} | bKeep=${vr.bKeep.toFixed(2)} | sig=${sigma.toFixed(4)}`);
     } else if (!top.res.valid && top.res.fitness < bestFit) {
       bestFit = top.res.fitness;
     }
