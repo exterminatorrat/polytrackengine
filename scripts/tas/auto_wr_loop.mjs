@@ -62,22 +62,23 @@ function findBestInDir(dir, prefix) {
   return best;
 }
 
-let currentWRPath = path.join(REPO, "replays/summer1_wr_21.908s.replay");
+const wrDir = path.join(REPO, "replays");
+let currentWRPath = findBestInDir(wrDir, "summer1_wr_") || path.join(REPO, "replays/summer1_wr_latest.replay");
 let bestWR = verifyFull(currentWRPath)?.fin || 21908;
-console.log(`=== AUTONOMOUS WR LOOP v2 STARTED | Procs=${N_PROCS} | Rounds=${MAX_ROUNDS} | Baseline WR=${(bestWR/1000).toFixed(3)}s ===`);
+console.log(`=== AUTONOMOUS WR LOOP v3 STARTED | Procs=${N_PROCS} | Rounds=${MAX_ROUNDS} | Baseline WR=${(bestWR/1000).toFixed(3)}s (${path.basename(currentWRPath)}) ===`);
 
 const seeds = [
-  { name: "21908_8400", path: "replays/summer1_wr_21.908s.replay", startF: 8400, wall: "0" },
-  { name: "21908_10000", path: "replays/summer1_wr_21.908s.replay", startF: 10000, wall: "0" },
-  { name: "9436_8400",  path: "runs/mp_s3_effcp2/auto_r2_9436_8400/best_effcp2.replay", startF: 8400, wall: "0" },
-  { name: "21908_wall", path: "replays/summer1_wr_21.908s.replay", startF: 8400, wall: "1" },
+  { name: "wr_8400",  path: null, startF: 8400,  wall: "0" },
+  { name: "wr_10000", path: null, startF: 10000, wall: "0" },
+  { name: "wr_11500", path: null, startF: 11500, wall: "0" },
+  { name: "wr_wall",  path: null, startF: 8400,  wall: "1" },
 ];
 
 for (let round = 1; round <= MAX_ROUNDS; round++) {
   const cfg = seeds[(round - 1) % seeds.length];
-  const seedPath = fs.existsSync(path.join(REPO, cfg.path)) ? cfg.path : currentWRPath;
-  const tag = `auto2_r${round}_${cfg.name}`;
-  console.log(`\n==================== ROUND ${round}/${MAX_ROUNDS} (${tag}) | Current WR=${(bestWR/1000).toFixed(3)}s ====================`);
+  const seedPath = (cfg.path && fs.existsSync(path.join(REPO, cfg.path))) ? cfg.path : path.relative(REPO, currentWRPath);
+  const tag = `auto3_r${round}_${cfg.name}`;
+  console.log(`\n==================== ROUND ${round}/${MAX_ROUNDS} (${tag}) | Seed=${seedPath} | Current WR=${(bestWR/1000).toFixed(3)}s ====================`);
 
   // 1. S3 Arc-Length Evolution (300s)
   runNode(["scripts/tas/mp_s3_effcp2.mjs", seedPath, String(cfg.startF), String(N_PROCS), "300", tag], {
@@ -85,7 +86,8 @@ for (let round = 1; round <= MAX_ROUNDS; round++) {
     WALL_HUG: cfg.wall,
   });
 
-  const bestS3 = path.join(REPO, "runs/mp_s3_effcp2", tag, "best_effcp2.replay");
+  const roundDir = path.join(REPO, "runs/mp_s3_effcp2", tag);
+  const bestS3 = path.join(roundDir, "best_effcp2.replay");
   if (!fs.existsSync(bestS3)) {
     console.log(`[Round ${round}] No improved S3 saved, advancing.`);
     continue;
@@ -93,7 +95,7 @@ for (let round = 1; round <= MAX_ROUNDS; round++) {
   cfg.path = path.relative(REPO, bestS3);
 
   // 2. Splice S3 -> S4 using current best WR's tail
-  const splicedPath = path.join(REPO, "runs/mp_s3_effcp2", tag, "spliced.replay");
+  const splicedPath = path.join(roundDir, "spliced.replay");
   if (!runNode(["scripts/tas/splice_s3_to_s4.mjs", bestS3, currentWRPath, splicedPath])) continue;
 
   // Clean old cma_*.replay so we always pick this round's best!
@@ -109,18 +111,24 @@ for (let round = 1; round <= MAX_ROUNDS; round++) {
   const cmaCandidate = findBestInDir(cmaDir, "cma_");
   if (!cmaCandidate) continue;
 
-  let candBestPath = cmaCandidate;
-  let v1 = verifyFull(cmaCandidate);
+  // Copy candidate out of cmaDir so later cmaDir cleanup NEVER unlinks it!
+  const safeCandPath = path.join(roundDir, "round_cand.replay");
+  fs.copyFileSync(cmaCandidate, safeCandPath);
+  let candBestPath = safeCandPath;
+  let v1 = verifyFull(candBestPath);
   console.log(`[Round ${round}] After CMA-PWM #1: ${v1 ? (v1.fin/1000).toFixed(3) + "s@" + v1.finV.toFixed(1) : "DNF"}`);
 
-  // 4. Joint Jump-2 + Final Deck CMA-ES (300 gens — the exact recipe that broke 21.909s -> 21.908s!)
-  const j2Tag = `auto2_s4j_r${round}`;
+  // 4. Joint Jump-2 + Final Deck CMA-ES (300 gens)
+  const j2Tag = `auto3_s4j_r${round}`;
   runNode(["scripts/tas/mp_cmaes_s4_joint.mjs", candBestPath, String(N_PROCS), "300", "0.035", j2Tag]);
   const j2Best = path.join(REPO, "runs/cmaes_s4_joint", j2Tag, "best_s4j.replay");
   if (fs.existsSync(j2Best)) {
     const v2 = verifyFull(j2Best);
     console.log(`[Round ${round}] After Joint-S4 CMA: ${v2 ? (v2.fin/1000).toFixed(3) + "s@" + v2.finV.toFixed(1) : "DNF"}`);
-    if (v2 && (!v1 || v2.fin < v1.fin)) { candBestPath = j2Best; v1 = v2; }
+    if (v2 && (!v1 || v2.fin < v1.fin)) {
+      fs.copyFileSync(j2Best, safeCandPath);
+      v1 = v2;
+    }
   }
 
   // 5. Final Deck 1000Hz polish if within 40ms of WR
@@ -134,7 +142,10 @@ for (let round = 1; round <= MAX_ROUNDS; round++) {
     const postBest = findBestInDir(cmaDir, "cma_");
     if (postBest) {
       const v3 = verifyFull(postBest);
-      if (v3 && v3.fin < v1.fin) { candBestPath = postBest; v1 = v3; }
+      if (v3 && v3.fin < v1.fin) {
+        fs.copyFileSync(postBest, safeCandPath);
+        v1 = v3;
+      }
     }
   }
 
@@ -148,6 +159,8 @@ for (let round = 1; round <= MAX_ROUNDS; round++) {
     fs.writeFileSync(wrFile, data);
     fs.writeFileSync(latestFile, data);
     currentWRPath = wrFile;
+    // Reset stale branch seeds to inherit the new verified WR!
+    for (const s of seeds) s.path = null;
     console.log(`\n🏆🏆🏆 NEW VERIFIED ALL-TIME WR: ${tStr}s @ ${v1.finV.toFixed(1)} km/h | CP0=${(v1.cp0/1000).toFixed(3)}s CP1=${(v1.cp1/1000).toFixed(3)}s CP2=${(v1.cp2/1000).toFixed(3)}s@${v1.cp2V.toFixed(1)} | minY=${v1.minY.toFixed(3)} -> ${wrFile}\n`);
     if (bestWR <= 21823) {
       console.log(`🎉🎉🎉 SUB-21.824s TAS WORLD RECORD BROKEN: ${tStr}s!! STOPPING LOOP! 🎉🎉🎉`);
