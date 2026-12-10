@@ -22,8 +22,8 @@ const N_PROCS = Number(process.argv[4] || 10);
 const DURATION_SEC = Number(process.argv[5] || 120);
 const OUT_TAG = process.argv[6] || "uturn_target";
 const OUT_DIR = path.join(REPO, "runs/s3_uturn_target", OUT_TAG);
-const MAX_F = 13800;
-const TARGET_X = -205.8;
+const MAX_F = 14300;
+const TARGET_X = -175.0;
 
 const VALID_MASKS = [1, 3, 9, 5, 7, 13, 0, 2, 8, 4, 6];
 function ctrlToMask(c) { return (c.up ? 1 : 0) | (c.right ? 2 : 0) | (c.down ? 4 : 0) | (c.left ? 8 : 0); }
@@ -64,7 +64,7 @@ function extractUturnSegs(sim, carId, seedT, openerT, startF) {
 function evalUturn(sim, carId, baseSnap, startPos, startF, segs, recordRec = null) {
   sim.restore(baseSnap);
   let si = 0, arc = 0, px = startPos.x, py = startPos.y, pz = startPos.z;
-  let cp1F = -1, crossF = -1, crossV = 0, crossZ = 0, crossVz = 0, crossVx = 0, minY = 999;
+  let cp1F = -1, crossF = -1, crossV = 0, crossZ = 0, crossVz = 0, crossVx = 0, minY = 999, minZLeft = 0;
 
   for (let f = startF; f < MAX_F; f++) {
     while (si < segs.length - 1 && arc >= segs[si].dEnd) si++;
@@ -79,7 +79,8 @@ function evalUturn(sim, carId, baseSnap, startPos, startF, segs, recordRec = nul
     if (y < minY) minY = y;
     if (y < 0.22 || y > 55 || x < -335 || z < -165) break;
     if (cp1F === -1 && s.nextCheckpointIndex >= 2) cp1F = f + 1;
-    if (cp1F > 0 && z < -120 && y < 12.2 && x >= TARGET_X && vx > 25) {
+    if (cp1F > 0 && x >= -215 && x <= -175 && y < 12.5 && z < minZLeft) minZLeft = z;
+    if (cp1F > 0 && z < -120 && y < 12.2 && x >= TARGET_X && vx > 35) {
       crossF = f + 1;
       crossV = s.speedKmh;
       crossZ = z;
@@ -90,13 +91,16 @@ function evalUturn(sim, carId, baseSnap, startPos, startF, segs, recordRec = nul
   }
 
   let score = 99999;
-  if (crossF > 0 && minY >= 0.22 && crossV >= 195.0) {
-    // Target: arrive at x=-205.8 fast, early, hugging left wall z=-144.7, parallel heading (vz in [-2..+14] m/s)
-    const wallDist = Math.abs(crossZ - (-144.7));
-    const vzPen = Math.max(0, -crossVz - 2.0) * 15.0 + Math.max(0, crossVz - 14.0) * 10.0;
-    score = crossF - (crossV - 220.0) * 18.0 + wallDist * 30.0 + vzPen;
+  if (crossF > 0 && minY >= 0.22 && crossV >= 205.0 && crossVz >= 2.0 && crossVz <= 22.0) {
+    // Constrained Stage A: sweet-spot speed 222-232 km/h (penalize >234 so it can make the 90-deg right turn into CP2!),
+    // hugged left wall (minZLeft <= -143.5), and ALREADY curving right (crossVz in [+2..+22] m/s)!
+    const vCap = Math.min(232.0, crossV);
+    const overVPen = Math.max(0, crossV - 234.0) * 35.0;
+    const wallPen = Math.max(0, minZLeft - (-143.8)) * 30.0;
+    const vzPen = Math.max(0, 6.0 - crossVz) * 12.0;
+    score = crossF - (vCap - 220.0) * 18.0 + overVPen + wallPen + vzPen;
   }
-  return { cp1F, crossF, crossV, crossZ, crossVx, crossVz, minY, score };
+  return { cp1F, crossF, crossV, crossZ, crossVx, crossVz, minZLeft, minY, score };
 }
 
 function makeRng(seed) {
@@ -266,8 +270,8 @@ if (process.env.UT_WORKER === "1") {
       sim0.step(car0, c, 1); rec.recordFrame(c);
     }
     evalUturn(sim0, car0, baseSnap, startPos, START_FRAME, segs, rec);
-    // Append 3500ms of neutral W so Stage B can read a clean full trace!
-    for (let f = 0; f < 3500; f++) rec.recordFrame({ up: true, down: false, left: false, right: false, reset: false });
+    // Append 3500ms of smooth 40% WD micro-steering so Stage B starts already curving toward CP2!
+    for (let f = 0; f < 3500; f++) rec.recordFrame({ up: true, down: false, left: false, right: (f % 5) < 2, reset: false });
     const str = rec.serialize() + "\n";
     fs.writeFileSync(path.join(OUT_DIR, fname), str);
     fs.writeFileSync(path.join(OUT_DIR, "best_uturn.replay"), str);
