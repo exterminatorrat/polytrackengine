@@ -46,7 +46,7 @@ function evalS3Exit(sim, carId, baseSnap, startPos, startF, endSpan, u, recordRe
   let err = 0;
   let cp2F = -1, cp2V = 0, cp2X = 0;
   let launchF = -1, launchV = 0, launchX = 0, launchVx = 0;
-  let minZLeft = 0, minY = 999, maxZAfterCP2 = -999, maxX = px, lastX = px;
+  let minZLeft = 0, minY = 999, maxZAfterCP2 = -999, minDistCP2 = 999, lastX = px;
   const n = u.length;
 
   for (let f = startF; f < MAX_LAUNCH_F; f++) {
@@ -67,7 +67,8 @@ function evalS3Exit(sim, carId, baseSnap, startPos, startF, endSpan, u, recordRe
     const vx = (x - px) * 1000;
     px = x; py = y; pz = z;
     lastX = x;
-    if (x > maxX) maxX = x;
+    const dCP2 = Math.hypot(x - (-100.4), z - (-82.3));
+    if (dCP2 < minDistCP2) minDistCP2 = dCP2;
     if (y < minY) minY = y;
     if (y < 0.22 || y > 55 || x < -335 || z < -165) break;
     if (x >= -215 && x <= -160 && y < 12.5 && z < minZLeft) minZLeft = z;
@@ -102,8 +103,7 @@ function evalS3Exit(sim, carId, baseSnap, startPos, startF, endSpan, u, recordRe
   } else if (cp2F > 0) {
     fitness = 23500 - Math.max(-120, maxZAfterCP2) * 15.0 + Math.abs(lastX - (-95.5)) * 8.0;
   } else {
-    // Progress toward CP2 (-100, -82)
-    fitness = 26000 - maxX * 15.0;
+    fitness = 25000 + minDistCP2 * 25.0;
   }
 
   return { fitness, predFin, valid, cp2F, cp2V, launchF, launchV, launchX, launchVx, projX, minZLeft, minY };
