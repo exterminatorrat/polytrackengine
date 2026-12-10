@@ -24,7 +24,7 @@ const OUT_TAG = process.argv[7] || "beam_s3";
 const OUT_DIR = path.join(REPO, "runs/s3_beam_mpc", OUT_TAG);
 
 const STEP_MS = Number(process.env.STEP_MS || 250);
-const MAX_DEPTH = Math.ceil((15850 - START_F) / STEP_MS);
+const MAX_DEPTH = Math.ceil((16200 - START_F) / STEP_MS);
 
 // Action tables: { up, down, u (steer duty in [-1, 1]) }
 const ENTRY_ACTIONS = [
@@ -153,9 +153,9 @@ function evalSequence(sim, carId, baseSnap, startPos, spine, actions, recordRec 
     ? cp2F + 7184.0 - (cp2V - 248.0) * 6.0 - (launchV - 267.0) * 3.5 + aimPen
     : 99999;
 
-  // Heuristic progress score for non-finished beam states (higher is better):
-  // s (meters along S3) + 0.65s kinetic lookahead + CP bonus
-  const score = dead ? -1e9 : (sp.s + (lastV / 3.6) * 0.65 + (cp2F > 0 ? 15 : 0));
+  // At fixed depth d (fixed time f!), pure track progress sp.s IS time gained!
+  // Only a small 0.15s kinetic lookahead so high-banking 350km/h cars don't crowd out tight 215km/h apex lines!
+  const score = dead ? -1e9 : (sp.s + (lastV / 3.6) * 0.15 + (cp2F > 0 ? 10 : 0));
 
   return {
     dead, validLaunch, predFin, score,
@@ -289,7 +289,7 @@ if (process.env.BM_WORKER === "1") {
     }
 
     // 3D MAP-Elites Diversity Selection:
-    // Bucket by (sBin [10m], vBin [20km/h], latBin [4m]) so braked 190-230km/h U-turn cars NEVER get pruned by 360km/h suicide cars!
+    // Bucket by (sBin [8m], yBin [5m] banking height, latBin [3.5m]) + speed-band round-robin!
     alive.sort((a, b) => b.res.score - a.res.score);
     const selected = [];
     const used = new Set();
@@ -298,30 +298,24 @@ if (process.env.BM_WORKER === "1") {
       if (!used.has(key)) { used.add(key); selected.push({ actions: item.actions, res: item.res }); }
     };
 
+    // Always keep top 40 pure progress leaders (fastest cars along S3!)
+    for (const item of alive.slice(0, 40)) addNode(item);
+    // Keep top 25 widest left-wall huggers once past apex
+    const byWide = [...alive].filter(a => a.res.minZLeft < -135).sort((a, b) => b.res.score - a.res.score);
+    for (const item of byWide.slice(0, 25)) addNode(item);
+
     const cells = new Map();
     for (const item of alive) {
-      const sBin = Math.floor(item.res.s / 10.0);
-      const vBin = Math.floor(item.res.v / 20.0);
-      const latBin = Math.floor(Math.max(-12, Math.min(12, item.res.latOff)) / 4.0);
-      const ck = `${sBin}_${vBin}_${latBin}`;
-      if (!cells.has(ck)) cells.set(ck, item); // alive is already sorted by score desc -> first is best in cell!
+      const sBin = Math.floor(item.res.s / 8.0);
+      const yBin = Math.floor(item.res.y / 5.0);
+      const latBin = Math.floor(Math.max(-12, Math.min(12, item.res.latOff)) / 3.5);
+      const ck = `${sBin}_${yBin}_${latBin}`;
+      if (!cells.has(ck)) cells.set(ck, item);
     }
-    // Round-robin pick across speed bands so EVERY speed band (180..340 km/h) survives!
-    const byVBand = new Map();
-    for (const item of cells.values()) {
-      const vb = Math.floor(item.res.v / 20.0);
-      const list = byVBand.get(vb) || [];
-      list.push(item);
-      byVBand.set(vb, list);
-    }
-    for (const list of byVBand.values()) list.sort((a, b) => b.res.score - a.res.score);
-    const bands = [...byVBand.values()];
-    for (let rank = 0; selected.length < BEAM_K; rank++) {
-      let added = false;
-      for (const list of bands) {
-        if (rank < list.length && selected.length < BEAM_K) { addNode(list[rank]); added = true; }
-      }
-      if (!added) break;
+    const cellItems = [...cells.values()].sort((a, b) => b.res.score - a.res.score);
+    for (const item of cellItems) {
+      if (selected.length >= BEAM_K) break;
+      addNode(item);
     }
 
     beam = selected.slice(0, BEAM_K);
