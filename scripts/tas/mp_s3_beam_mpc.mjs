@@ -43,12 +43,12 @@ const MID_ACTIONS = [
   { up: true, down: false, u:  0.00 }, // 0: W
   { up: true, down: false, u:  0.15 }, // 1: WD 15% (~1.1 deg R)
   { up: true, down: false, u:  0.30 }, // 2: WD 30% (~2.1 deg R)
-  { up: true, down: false, u:  0.50 }, // 3: WD 50%
-  { up: true, down: false, u:  0.75 }, // 4: WD 75%
+  { up: true, down: false, u:  0.55 }, // 3: WD 55%
+  { up: true, down: false, u:  0.80 }, // 4: WD 80%
   { up: true, down: false, u:  1.00 }, // 5: WD 100%
-  { up: true, down: false, u: -0.25 }, // 6: WA 25%
-  { up: true, down: false, u: -0.60 }, // 7: WA 60%
-  { up: true, down: true,  u:  0.60 }, // 8: WSD 60% (optional light drift tap)
+  { up: true, down: false, u: -0.35 }, // 6: WA 35%
+  { up: true, down: false, u: -1.00 }, // 7: WA 100%
+  { up: true, down: true,  u:  1.00 }, // 8: WSD 100% (sharp right drift)
 ];
 
 function getActionsForDepth(d) {
@@ -87,7 +87,7 @@ function evalSequence(sim, carId, baseSnap, startPos, spine, actions, recordRec 
   let errS = 0, hint = 0;
   let cp1F = -1, cp2F = -1, cp2V = 0;
   let launchF = -1, launchV = 0, launchX = 0, launchVx = 0;
-  let minZLeft = 0, minY = 999, dead = false, lastV = 0;
+  let minZLeft = 0, minY = 999, dead = false, lastV = 0, lastVx = 0, lastVz = 0;
   const nPts = spine.length;
   const totalF = actions.length * STEP_MS;
 
@@ -110,8 +110,10 @@ function evalSequence(sim, carId, baseSnap, startPos, spine, actions, recordRec 
 
       const { x, y, z } = s.position;
       const vx = (x - px) * 1000;
+      const vz = (z - pz) * 1000;
       px = x; py = y; pz = z;
       lastV = s.speedKmh;
+      lastVx = vx; lastVz = vz;
 
       if (y < minY) minY = y;
       if (y < 0.22 || y > 44 || x < -335 || z < -165) { dead = true; break; }
@@ -159,7 +161,7 @@ function evalSequence(sim, carId, baseSnap, startPos, spine, actions, recordRec 
 
   return {
     dead, validLaunch, predFin, score,
-    s: sp.s, latOff, v: lastV, x: px, y: py, z: pz,
+    s: sp.s, latOff, v: lastV, yaw: Math.atan2(lastVz, lastVx), x: px, y: py, z: pz,
     cp1F, cp2F, cp2V, launchF, launchV, projX, minZLeft, minY,
   };
 }
@@ -306,12 +308,13 @@ if (process.env.BM_WORKER === "1") {
 
     const cells = new Map();
     for (const item of alive) {
-      const sBin = Math.floor(item.res.s / 6.0);
-      const vBin = Math.floor(item.res.v / 15.0);
-      const latBin = Math.floor(Math.max(-12, Math.min(12, item.res.latOff)) / 3.0);
-      const ck = `${sBin}_${vBin}_${latBin}`;
+      const sBin = Math.floor(item.res.s / 10.0);
+      const vBin = Math.floor(item.res.v / 20.0);
+      const latBin = Math.floor(Math.max(-12, Math.min(12, item.res.latOff)) / 4.0);
+      const yawBin = Math.floor(item.res.yaw / 0.35); // ~20-deg heading diversity protects early-rotated CP2 turn-in!
+      const ck = `${sBin}_${vBin}_${latBin}_${yawBin}`;
       const list = cells.get(ck) || [];
-      if (list.length < 3) { list.push(item); cells.set(ck, list); }
+      if (list.length < 2) { list.push(item); cells.set(ck, list); }
     }
     const byVBand = new Map();
     for (const list of cells.values()) {
