@@ -12,22 +12,18 @@ const TRACK_PATH = path.join(ASSET_DIR, "tracks/official/summer1.track");
 
 // CLI: node scripts/tas/mp_s3_arcpwm_cmaes.mjs <openerReplay> <baseS3Replay> <startF> <nProcs> <gens> <sigma0> <outTag>
 // Residual Arc-Length Sigma-Delta PWM Full-Covariance CMA-ES for Sector 3 (f=startF -> CP1 -> U-turn -> CP2 -> Jump-2 lip).
-// At vec = 0: reproduces baseS3Replay's exact arc-length control profile (100% valid on Gen 0!).
-// At vec != 0: adds smooth continuous residual steering du(s) and braking db(s) over 3D arc-length s,
-// quantized at 1000Hz via exact Sigma-Delta PWM for zero-scrub micro-steering (1.1-2.1 deg) & coupled U-turn/apex optimization.
+// N = K_STEER (24 smooth arc-length steering residual knots) + 2 brake-segment arc-length shift params (dBrakeStart, dBrakeEnd).
+// At vec = 0: 100% exact reproduction of baseS3Replay. Includes elitist DNF guard so mean never drifts off-road!
 const OPENER_PATH = process.argv[2] || path.join(REPO, "replays/summer1_wr_21.909s.replay");
 const SEED_PATH = process.argv[3] || OPENER_PATH;
 const START_FRAME = Number(process.argv[4] || 8500);
-const N_PROCS = Number(process.argv[5] || 16);
-const GENS = Number(process.argv[6] || 600);
-const SIGMA0 = Number(process.argv[7] || 0.14);
+const N_PROCS = Number(process.argv[5] || 10);
+const GENS = Number(process.argv[6] || 400);
+const SIGMA0 = Number(process.argv[7] || 0.015);
 const OUT_TAG = process.argv[8] || "s3_arcpwm";
 const OUT_DIR = path.join(REPO, "runs/s3_arcpwm", OUT_TAG);
 
-const K_STEER = Number(process.env.K_STEER || 44);
-const K_BRAKE = Number(process.env.K_BRAKE || 8);
-const BRAKE_ARC_FRAC = 0.30; // First 30% of S3 arc-length (CP1 entry + U-turn entry)
-const N_DIM = K_STEER + K_BRAKE;
+const K_STEER = Number(process.env.K_STEER || 24);
 const MAX_LAUNCH_F = 16000;
 const WALL_HUG = process.env.WALL_HUG === "1";
 
@@ -60,7 +56,8 @@ function extractBaseArcSegs(sim, carId, toggles, startF) {
   }
   const spanArc = Math.max(250, arc * 1.02);
   segs.push({ dEnd: spanArc + 200, mask: 1 });
-  return { segs, spanArc };
+  const nSegBounds = Math.min(20, Math.max(0, segs.length - 1));
+  return { segs, spanArc, nSegBounds };
 }
 
 function getOpenerBase(sim, carId, toggles, startF) {
@@ -73,56 +70,46 @@ function getOpenerBase(sim, carId, toggles, startF) {
   return { baseSnap: sim.snapshot(), startPos: { x: px, y: py, z: pz } };
 }
 
-function evalResidualArcPWM(sim, carId, baseSnap, startPos, startF, baseSegs, spanArc, vec, recordRec = null) {
+function evalResidualArcPWM(sim, carId, baseSnap, startPos, startF, baseInfo, vec, recordRec = null) {
   sim.restore(baseSnap);
+  const { segs: rawSegs, spanArc, nSegBounds } = baseInfo;
+  // Build smoothly shifted segment boundaries (vec[K_STEER .. K_STEER+nSegBounds-1] * 25m)
+  const dEnds = new Array(rawSegs.length);
+  let prevD = 0.05;
+  for (let i = 0; i < rawSegs.length - 1; i++) {
+    const shift = i < nSegBounds ? vec[K_STEER + i] * 25.0 : 0;
+    const d = Math.max(prevD, rawSegs[i].dEnd + shift);
+    dEnds[i] = d;
+    prevD = d;
+  }
+  dEnds[rawSegs.length - 1] = rawSegs[rawSegs.length - 1].dEnd;
+
   let px = startPos.x, py = startPos.y, pz = startPos.z;
-  let arc = 0, si = 0;
-  let errSteer = 0, errBrake = 0;
+  let arc = 0, si = 0, errSteer = 0;
   let cp1F = -1, cp2F = -1, cp2V = 0, cp2X = 0;
   let launchF = -1, launchV = 0, launchX = 0, launchVx = 0;
   let minZLeft = 0, minY = 999, maxZAfterCP2 = -999, lastX = px;
-  const brakeMaxArc = spanArc * BRAKE_ARC_FRAC;
 
   for (let f = startF; f < MAX_LAUNCH_F; f++) {
-    while (si < baseSegs.length - 1 && arc >= baseSegs[si].dEnd) si++;
-    const m = baseSegs[si].mask;
+    while (si < rawSegs.length - 1 && arc >= dEnds[si]) si++;
+    const m = rawSegs[si].mask;
     const baseSteer = ((m & 2) ? 1 : 0) - ((m & 8) ? 1 : 0);
-    const baseBrake = (m & 4) ? 1 : 0;
-    const baseUp = (m & 1) ? 1 : 0;
+    const down = !!(m & 4);
+    const up = !!(m & 1);
 
-    // Residual steering du(s) in [-1.5, 1.5], clamped total uSteer in [-1, 1]
     const ps = Math.min(K_STEER - 1, Math.max(0, (arc / spanArc) * (K_STEER - 1)));
     const i0 = Math.floor(ps), i1 = Math.min(K_STEER - 1, i0 + 1), fr = ps - i0;
     const duSteer = vec[i0] * (1 - fr) + vec[i1] * fr;
     const uSteer = Math.max(-1, Math.min(1, baseSteer + duSteer));
 
     let dir = 0;
-    if (uSteer === 1) { dir = 1; errSteer = 0; }
-    else if (uSteer === -1) { dir = -1; errSteer = 0; }
-    else if (uSteer === 0) { dir = 0; errSteer = 0; }
+    if (uSteer >= 0.999) { dir = 1; errSteer = 0; }
+    else if (uSteer <= -0.999) { dir = -1; errSteer = 0; }
+    else if (Math.abs(uSteer) < 1e-6) { dir = 0; errSteer = 0; }
     else {
       errSteer += uSteer;
       if (errSteer >= 0.5) { dir = 1; errSteer -= 1.0; }
       else if (errSteer <= -0.5) { dir = -1; errSteer += 1.0; }
-    }
-
-    // Residual braking db(s) in entry zone
-    let down = baseBrake === 1;
-    let up = baseUp === 1;
-    if (arc < brakeMaxArc) {
-      const pb = Math.min(K_BRAKE - 1, Math.max(0, (arc / brakeMaxArc) * (K_BRAKE - 1)));
-      const b0 = Math.floor(pb), b1 = Math.min(K_BRAKE - 1, b0 + 1), bfr = pb - b0;
-      const duBrake = vec[K_STEER + b0] * (1 - bfr) + vec[K_STEER + b1] * bfr;
-      if (Math.abs(duBrake) > 0.01) {
-        const uBrake = Math.max(0, Math.min(1, baseBrake + duBrake));
-        if (uBrake >= 0.99) { down = true; errBrake = 0; }
-        else if (uBrake <= 0.01) { down = false; up = true; errBrake = 0; }
-        else {
-          errBrake += uBrake;
-          if (errBrake >= 0.5) { down = true; errBrake -= 1.0; }
-          else { down = false; up = true; }
-        }
-      }
     }
 
     const c = { up, down, right: dir === 1, left: dir === -1, reset: false };
@@ -230,14 +217,14 @@ if (process.env.S3_CMA_WORKER === "1") {
   const carId = sim.createCar(track);
   const openerT = ReplayRecorder.deserialize(fs.readFileSync(OPENER_PATH, "utf8").trim());
   const seedT = ReplayRecorder.deserialize(fs.readFileSync(SEED_PATH, "utf8").trim());
-  const { segs: baseSegs, spanArc } = extractBaseArcSegs(sim, carId, seedT, START_FRAME);
+  const baseInfo = extractBaseArcSegs(sim, carId, seedT, START_FRAME);
   const { baseSnap, startPos } = getOpenerBase(sim, carId, openerT, START_FRAME);
 
   process.on("message", (msg) => {
     if (msg.type === "eval") {
       const results = msg.batch.map(item => ({
         idx: item.idx,
-        res: evalResidualArcPWM(sim, carId, baseSnap, startPos, START_FRAME, baseSegs, spanArc, item.vec),
+        res: evalResidualArcPWM(sim, carId, baseSnap, startPos, START_FRAME, baseInfo, item.vec),
       }));
       process.send({ type: "res", results });
     } else if (msg.type === "exit") {
@@ -253,13 +240,13 @@ if (process.env.S3_CMA_WORKER === "1") {
   const openerT = ReplayRecorder.deserialize(fs.readFileSync(OPENER_PATH, "utf8").trim());
   const seedT = ReplayRecorder.deserialize(fs.readFileSync(SEED_PATH, "utf8").trim());
 
-  const { segs: baseSegs, spanArc } = extractBaseArcSegs(sim, carId, seedT, START_FRAME);
+  const baseInfo = extractBaseArcSegs(sim, carId, seedT, START_FRAME);
   const { baseSnap, startPos } = getOpenerBase(sim, carId, openerT, START_FRAME);
-  const x0 = new Array(N_DIM).fill(0);
-  const baseRes = evalResidualArcPWM(sim, carId, baseSnap, startPos, START_FRAME, baseSegs, spanArc, x0);
+  const N = K_STEER + baseInfo.nSegBounds;
+  const x0 = new Array(N).fill(0);
+  const baseRes = evalResidualArcPWM(sim, carId, baseSnap, startPos, START_FRAME, baseInfo, x0);
 
-  const N = N_DIM;
-  const lambda = Math.max(48, N_PROCS * 4);
+  const lambda = Math.max(40, N_PROCS * 4);
   const mu = Math.floor(lambda / 2);
   const weights = Array.from({ length: mu }, (_, i) => Math.log(mu + 0.5) - Math.log(i + 1));
   const wSum = weights.reduce((a, b) => a + b, 0);
@@ -282,8 +269,8 @@ if (process.env.S3_CMA_WORKER === "1") {
   });
   let { B, D } = jacobiEigen(C);
 
-  console.log(`=== Residual Arc-Length PWM CMA-ES (${N_PROCS} OS procs) | N=${N} (${K_STEER}s+${K_BRAKE}b) | lambda=${lambda} | spanArc=${spanArc.toFixed(1)}m | WALL_HUG=${WALL_HUG ? 1 : 0} ===`);
-  console.log(`  Opener=${path.basename(OPENER_PATH)} | BaseS3=${path.basename(SEED_PATH)} (${baseSegs.length} segs) | startF=${START_FRAME}`);
+  console.log(`=== Residual Arc-Length PWM CMA-ES v3 (${N_PROCS} OS procs) | N=${N} (${K_STEER}s+${baseInfo.nSegBounds}seg) | lambda=${lambda} | spanArc=${baseInfo.spanArc.toFixed(1)}m | WALL_HUG=${WALL_HUG ? 1 : 0} ===`);
+  console.log(`  Opener=${path.basename(OPENER_PATH)} | BaseS3=${path.basename(SEED_PATH)} (${baseInfo.segs.length} segs) | startF=${START_FRAME}`);
   console.log(`  Baseline: valid=${baseRes.valid} predFin=${baseRes.predFin.toFixed(1)} | CP1=${(baseRes.cp1F / 1000).toFixed(3)}s | CP2=${(baseRes.cp2F / 1000).toFixed(3)}s@${baseRes.cp2V.toFixed(1)} | Lip=${baseRes.launchV.toFixed(1)} projX=${baseRes.projX.toFixed(1)} leftZ=${baseRes.minZLeft.toFixed(1)}`);
 
   const workers = [];
@@ -307,7 +294,7 @@ if (process.env.S3_CMA_WORKER === "1") {
   function saveReplay(vec, tagName) {
     const rec = new ReplayRecorder();
     for (let f = 0; f < START_FRAME; f++) rec.recordFrame(ReplayRecorder.getControlsAtFrame(openerT, f));
-    const vr = evalResidualArcPWM(sim, carId, baseSnap, startPos, START_FRAME, baseSegs, spanArc, vec, rec);
+    const vr = evalResidualArcPWM(sim, carId, baseSnap, startPos, START_FRAME, baseInfo, vec, rec);
     const outPath = path.join(OUT_DIR, tagName);
     fs.writeFileSync(outPath, rec.serialize());
     fs.writeFileSync(path.join(OUT_DIR, "best_latest.replay"), rec.serialize());
@@ -328,7 +315,7 @@ if (process.env.S3_CMA_WORKER === "1") {
       }
       const vec = new Array(N);
       for (let i = 0; i < K_STEER; i++) vec[i] = Math.max(-1.5, Math.min(1.5, mean[i] + sigma * y[i]));
-      for (let i = K_STEER; i < N; i++) vec[i] = Math.max(-1.0, Math.min(1.0, mean[i] + sigma * y[i]));
+      for (let i = K_STEER; i < N; i++) vec[i] = Math.max(-0.5, Math.min(0.5, mean[i] + sigma * y[i]));
       pop.push({ idx: k, vec, y });
     }
 
@@ -364,12 +351,29 @@ if (process.env.S3_CMA_WORKER === "1") {
       bestFit = top.res.fitness;
     }
 
+    // ELITIST DNF GUARD: if we already have a valid solution and this gen had 0 valids,
+    // snap mean back to bestVec and shrink sigma instead of jumping into a DNF basin!
+    if (bestPred < 22500 && valids === 0) {
+      mean = bestVec.slice();
+      sigma = Math.max(0.002, sigma * 0.72);
+      if (gen % 25 === 0 || gen === GENS) {
+        const el = (Date.now() - t0) / 1000;
+        console.log(`[gen ${gen}/${GENS} | ${el.toFixed(1)}s | ${(totalEvals / el).toFixed(0)}/s] valid=0/${lambda} (guarded->bestVec) | bestPred=${bestPred.toFixed(1)}ms | sig=${sigma.toFixed(4)}`);
+      }
+      continue;
+    }
+
+    const useMu = (bestPred < 22500 && valids > 0 && valids < mu) ? valids : mu;
+    const wLoc = Array.from({ length: useMu }, (_, i) => Math.log(useMu + 0.5) - Math.log(i + 1));
+    const wLocSum = wLoc.reduce((a, b) => a + b, 0);
+    for (let i = 0; i < useMu; i++) wLoc[i] /= wLocSum;
+
     const oldMean = mean.slice();
     const yMean = new Array(N).fill(0);
     for (let i = 0; i < N; i++) {
       let sum = 0;
-      for (let k = 0; k < mu; k++) sum += weights[k] * ranked[k].vec[i];
-      mean[i] = i < K_STEER ? Math.max(-1.5, Math.min(1.5, sum)) : Math.max(-1.0, Math.min(1.0, sum));
+      for (let k = 0; k < useMu; k++) sum += wLoc[k] * ranked[k].vec[i];
+      mean[i] = i < K_STEER ? Math.max(-1.5, Math.min(1.5, sum)) : Math.max(-0.5, Math.min(0.5, sum));
       yMean[i] = (mean[i] - oldMean[i]) / sigma;
     }
 
@@ -395,10 +399,10 @@ if (process.env.S3_CMA_WORKER === "1") {
     for (let i = 0; i < N; i++) {
       for (let j = 0; j <= i; j++) {
         let rankMu = 0;
-        for (let k = 0; k < mu; k++) {
+        for (let k = 0; k < useMu; k++) {
           const yki = (ranked[k].vec[i] - oldMean[i]) / sigma;
           const ykj = (ranked[k].vec[j] - oldMean[j]) / sigma;
-          rankMu += weights[k] * yki * ykj;
+          rankMu += wLoc[k] * yki * ykj;
         }
         const val = (1 - c1a - cmu) * C[i][j] + c1 * pc[i] * pc[j] + cmu * rankMu;
         C[i][j] = C[j][i] = val;
@@ -406,8 +410,8 @@ if (process.env.S3_CMA_WORKER === "1") {
     }
 
     sigma *= Math.exp((cs / damps) * (psNorm / chiN - 1));
-    if (bestPred < 22200 && valids < lambda * 0.20) sigma *= 0.88;
-    sigma = Math.max(0.002, Math.min(0.45, sigma));
+    if (bestPred < 22500 && valids < lambda * 0.25) sigma *= 0.90;
+    sigma = Math.max(0.002, Math.min(0.35, sigma));
 
     if (gen % 5 === 0) {
       ({ B, D } = jacobiEigen(C));
