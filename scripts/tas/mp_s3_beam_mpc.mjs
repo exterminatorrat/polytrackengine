@@ -256,6 +256,7 @@ if (process.env.BM_WORKER === "1") {
   const t0 = Date.now();
   let beam = [{ actions: [] }];
   let bestPred = 99999;
+  let bestCP2Score = 99999;
   let totalLaunches = 0;
   let totalEvals = 0;
 
@@ -273,6 +274,14 @@ if (process.env.BM_WORKER === "1") {
     const alive = [];
     for (let i = 0; i < candidates.length; i++) {
       const r = evalRes[i];
+      if (r.cp2F > 0 && r.cp2V >= 235 && r.minY >= 0.22) {
+        const cp2Sc = r.cp2F - (r.cp2V - 248.0) * 8.0;
+        if (cp2Sc < bestCP2Score - 2) {
+          bestCP2Score = cp2Sc;
+          saveReplay(candidates[i].actions, `beam_cp2_${(r.cp2F/1000).toFixed(3)}s_v${r.cp2V.toFixed(1)}.replay`);
+          console.log(`⚡ [d=${d + 1}] NEW BEAM CP2=${(r.cp2F/1000).toFixed(3)}s@${r.cp2V.toFixed(1)} leftZ=${r.minZLeft.toFixed(1)} cp2Sc=${cp2Sc.toFixed(1)}`);
+        }
+      }
       if (r.validLaunch) {
         totalLaunches++;
         if (r.predFin < bestPred - 0.1) {
@@ -300,11 +309,14 @@ if (process.env.BM_WORKER === "1") {
       if (!used.has(key)) { used.add(key); selected.push({ actions: item.actions, res: item.res }); }
     };
 
-    // Always protect top 30 pure progress leaders (fastest cars along S3!)
+    // Always protect top 30 pure progress leaders
     for (const item of alive.slice(0, 30)) addNode(item);
-    // Always protect top 20 CP2-passed cars so Jump-2 ramp approach never gets crowded out!
+    // CRITICAL: Always protect top 60 wide left-wall huggers (minZLeft <= -141.5) so they NEVER get pruned at d=22..24 by doomed inside wall-slammers!
+    const wide = alive.filter(a => a.res.minZLeft <= -141.5);
+    for (const item of wide.slice(0, 60)) addNode(item);
+    // Always protect top 30 CP2-passed cars so Jump-2 ramp approach never gets crowded out!
     const passedCP2 = alive.filter(a => a.res.cp2F > 0);
-    for (const item of passedCP2.slice(0, 20)) addNode(item);
+    for (const item of passedCP2.slice(0, 30)) addNode(item);
 
     const cells = new Map();
     for (const item of alive) {
