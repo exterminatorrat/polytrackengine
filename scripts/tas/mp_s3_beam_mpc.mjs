@@ -24,7 +24,7 @@ const OUT_TAG = process.argv[7] || "beam_s3";
 const OUT_DIR = path.join(REPO, "runs/s3_beam_mpc", OUT_TAG);
 
 const STEP_MS = Number(process.env.STEP_MS || 250);
-const MAX_DEPTH = Math.ceil((16200 - START_F) / STEP_MS);
+const MAX_DEPTH = Math.ceil((16600 - START_F) / STEP_MS);
 
 // Action tables: { up, down, u (steer duty in [-1, 1]) }
 const ENTRY_ACTIONS = [
@@ -288,8 +288,8 @@ if (process.env.BM_WORKER === "1") {
       break;
     }
 
-    // 3D MAP-Elites Diversity Selection:
-    // Bucket by (sBin [8m], yBin [5m] banking height, latBin [3.5m]) + speed-band round-robin!
+    // 3D MAP-Elites Speed-Band Round-Robin Diversity Selection:
+    // Keep top 3 per (sBin [6m], vBin [15km/h], latBin [3m]) cell and round-robin across speed bands!
     alive.sort((a, b) => b.res.score - a.res.score);
     const selected = [];
     const used = new Set();
@@ -298,24 +298,38 @@ if (process.env.BM_WORKER === "1") {
       if (!used.has(key)) { used.add(key); selected.push({ actions: item.actions, res: item.res }); }
     };
 
-    // Always keep top 40 pure progress leaders (fastest cars along S3!)
-    for (const item of alive.slice(0, 40)) addNode(item);
-    // Keep top 25 widest left-wall huggers once past apex
-    const byWide = [...alive].filter(a => a.res.minZLeft < -135).sort((a, b) => b.res.score - a.res.score);
-    for (const item of byWide.slice(0, 25)) addNode(item);
+    // Always protect top 30 pure progress leaders (fastest cars along S3!)
+    for (const item of alive.slice(0, 30)) addNode(item);
+    // Always protect top 20 CP2-passed cars so Jump-2 ramp approach never gets crowded out!
+    const passedCP2 = alive.filter(a => a.res.cp2F > 0);
+    for (const item of passedCP2.slice(0, 20)) addNode(item);
 
     const cells = new Map();
     for (const item of alive) {
-      const sBin = Math.floor(item.res.s / 8.0);
-      const yBin = Math.floor(item.res.y / 5.0);
-      const latBin = Math.floor(Math.max(-12, Math.min(12, item.res.latOff)) / 3.5);
-      const ck = `${sBin}_${yBin}_${latBin}`;
-      if (!cells.has(ck)) cells.set(ck, item);
+      const sBin = Math.floor(item.res.s / 6.0);
+      const vBin = Math.floor(item.res.v / 15.0);
+      const latBin = Math.floor(Math.max(-12, Math.min(12, item.res.latOff)) / 3.0);
+      const ck = `${sBin}_${vBin}_${latBin}`;
+      const list = cells.get(ck) || [];
+      if (list.length < 3) { list.push(item); cells.set(ck, list); }
     }
-    const cellItems = [...cells.values()].sort((a, b) => b.res.score - a.res.score);
-    for (const item of cellItems) {
-      if (selected.length >= BEAM_K) break;
-      addNode(item);
+    const byVBand = new Map();
+    for (const list of cells.values()) {
+      for (const item of list) {
+        const vb = Math.floor(item.res.v / 15.0);
+        const bl = byVBand.get(vb) || [];
+        bl.push(item);
+        byVBand.set(vb, bl);
+      }
+    }
+    for (const list of byVBand.values()) list.sort((a, b) => b.res.score - a.res.score);
+    const bands = [...byVBand.values()];
+    for (let rank = 0; selected.length < BEAM_K; rank++) {
+      let added = false;
+      for (const list of bands) {
+        if (rank < list.length && selected.length < BEAM_K) { addNode(list[rank]); added = true; }
+      }
+      if (!added) break;
     }
 
     beam = selected.slice(0, BEAM_K);
