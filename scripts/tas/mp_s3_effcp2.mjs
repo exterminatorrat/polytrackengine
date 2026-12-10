@@ -91,8 +91,8 @@ function evalEffCP2(sim, carId, baseSnap, startPos, startF, segs, recordRec = nu
   // 21.909s baseline: cp2F=14725, cp2V=247.9, launchV=266.9, projX=-149.8 -> predFin = 21909!
   const wallPen = process.env.WALL_HUG === "1" ? Math.max(0, minZLeft - (-144.2)) * 14.0 : 0;
   const projX = launchX + 3.5 * launchVx;
-  const aimPen = process.env.AIM_LEFT === "1" ? (Math.max(-155.0, projX) - (-150.0)) * 5.0 : 0;
-  const effCP2 = (launchF > 0 && launchV >= 264.0 && minY >= 0.22)
+  const aimPen = process.env.AIM_LEFT === "1" ? (Math.max(-155.5, projX) - (-150.0)) * 4.0 : 0;
+  const effCP2 = (launchF > 0 && launchV >= 245.0 && minY >= 0.22)
     ? cp2F + 7184.0 - (cp2V - 248.0) * 6.0 - (launchV - 267.0) * 3.5 + wallPen + aimPen
     : 99999;
   return { cp1F, cp2F, cp2V, cp2X, launchF, launchV, launchX, launchVx, projX, minZLeft, minY, effCP2 };
@@ -269,9 +269,10 @@ if (process.env.MP_WORKER === "1") {
   console.log(`  Seed=${path.basename(SEED_PATH)} | Segs=${seedSegs.length} | Base: CP1=${(baseRes.cp1F/1000).toFixed(3)}s CP2=${(baseRes.cp2F/1000).toFixed(3)}s@${baseRes.cp2V.toFixed(1)} | Lip=${(baseRes.launchF/1000).toFixed(3)}s@${baseRes.launchV.toFixed(1)} | leftZ=${baseRes.minZLeft.toFixed(1)} | effCP2=${baseRes.effCP2.toFixed(1)}`);
 
   let bestEff = baseRes.effCP2;
+  let bestCP2F = baseRes.cp2F > 0 ? baseRes.cp2F : 99999;
   let poolEntries = [{ segs: seedSegs, res: baseRes }];
 
-  function saveReplay(segs, fname) {
+  function saveReplay(segs, fname, latestName = "best_effcp2.replay") {
     const rec = new ReplayRecorder();
     sim0.resetCar(car0);
     for (let f = 0; f < START_FRAME; f++) {
@@ -281,7 +282,7 @@ if (process.env.MP_WORKER === "1") {
     evalEffCP2(sim0, car0, baseSnap, startPos, START_FRAME, segs, rec);
     const str = rec.serialize() + "\n";
     fs.writeFileSync(path.join(OUT_DIR, fname), str);
-    fs.writeFileSync(path.join(OUT_DIR, "best_effcp2.replay"), str);
+    fs.writeFileSync(path.join(OUT_DIR, latestName), str);
   }
 
   function rebuildPool() {
@@ -318,7 +319,14 @@ if (process.env.MP_WORKER === "1") {
           const dt = ((Date.now() - t0) / 1000).toFixed(1);
           const r = msg.res;
           console.log(`🔥🏆 [${dt}s | ${totalEvals} evals] NEW effCP2=${bestEff.toFixed(1)} | CP1=${(r.cp1F/1000).toFixed(3)}s CP2=${(r.cp2F/1000).toFixed(3)}s@${r.cp2V.toFixed(1)} | Lip=${(r.launchF/1000).toFixed(3)}s@${r.launchV.toFixed(1)} projX=${r.projX.toFixed(1)} | leftZ=${r.minZLeft.toFixed(1)} | segs=${msg.segs.length}`);
-          saveReplay(msg.segs, `effcp2_${Math.round(bestEff)}_cp2_${(r.cp2F/1000).toFixed(3)}s_v${r.cp2V.toFixed(1)}.replay`);
+          saveReplay(msg.segs, `effcp2_${Math.round(bestEff)}_cp2_${(r.cp2F/1000).toFixed(3)}s_v${r.cp2V.toFixed(1)}.replay`, "best_effcp2.replay");
+        }
+        if (msg.res.cp2F > 0 && msg.res.cp2F < bestCP2F - 3 && msg.res.launchV >= 245.0) {
+          bestCP2F = msg.res.cp2F;
+          const dt = ((Date.now() - t0) / 1000).toFixed(1);
+          const r = msg.res;
+          console.log(`⚡ [${dt}s] NEW minCP2=${(r.cp2F/1000).toFixed(3)}s@${r.cp2V.toFixed(1)} | Lip=${r.launchV.toFixed(1)} projX=${r.projX.toFixed(1)} leftZ=${r.minZLeft.toFixed(1)} eff=${r.effCP2.toFixed(1)}`);
+          saveReplay(msg.segs, `mincp2_${(r.cp2F/1000).toFixed(3)}s_v${r.cp2V.toFixed(1)}.replay`, "best_mincp2.replay");
         }
         if (poolEntries.length > 50) rebuildPool();
       }
