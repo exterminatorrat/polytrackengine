@@ -47,7 +47,7 @@ function evalGlobal13D(sim, carId, baseSnap, startPos, p, recordRec = null) {
   let err = 0;
   let cp1F = -1, cp2F = -1, cp2V = 0;
   let launchF = -1, launchV = 0, launchX = 0, launchVx = 0;
-  let minZLeft = 0, minY = 999, maxZAfterCP2 = -999, minDistCP2 = 999, lastX = px;
+  let minZLeft = 0, minY = 999, maxZAfterCP2 = -999, maxUturnProg = 0, passedApex = false, lastX = px;
 
   for (let f = START_F; f < MAX_F; f++) {
     const dt = f - START_F;
@@ -72,8 +72,10 @@ function evalGlobal13D(sim, carId, baseSnap, startPos, p, recordRec = null) {
     if (y < 0.22 || y > 55 || x < -335 || z < -165) break;
     if (cp1F === -1 && s.nextCheckpointIndex >= 2) cp1F = f + 1;
     if (cp1F > 0) {
-      const dCP2 = Math.hypot(x - (-100.4), z - (-82.3));
-      if (dCP2 < minDistCP2) minDistCP2 = dCP2;
+      if (z < -115 && x < -180) passedApex = true;
+      // Monotonic U-turn progress: first go -z down to -135 (0..135), then once around apex go toward CP2 (-100,-82) (135..300)
+      let prog = passedApex ? (140 + Math.max(0, 140 - Math.hypot(x - (-100.4), z - (-82.3)))) : Math.min(135, -z);
+      if (prog > maxUturnProg) maxUturnProg = prog;
       if (x >= -215 && x <= -160 && y < 12.5 && z < minZLeft) minZLeft = z;
     }
     if (cp2F === -1 && s.nextCheckpointIndex >= 3) { cp2F = f + 1; cp2V = s.speedKmh; }
@@ -102,7 +104,7 @@ function evalGlobal13D(sim, carId, baseSnap, startPos, p, recordRec = null) {
   if (valid) fitness = predFin;
   else if (launchF > 0 && minY >= 0.22) fitness = 22500 + (245.0 - launchV) * 20.0;
   else if (cp2F > 0) fitness = 23500 - Math.max(-120, maxZAfterCP2) * 15.0 + Math.abs(lastX - (-95.5)) * 8.0;
-  else if (cp1F > 0) fitness = 25000 + minDistCP2 * 20.0;
+  else if (cp1F > 0) fitness = 29000 - maxUturnProg * 15.0;
   else fitness = 35000;
 
   return { fitness, predFin, valid, cp1F, cp2F, cp2V, launchF, launchV, projX, minZLeft, minY, bDur };
