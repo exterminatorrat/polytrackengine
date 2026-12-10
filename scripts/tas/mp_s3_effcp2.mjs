@@ -99,7 +99,7 @@ function evalEffCP2(sim, carId, baseSnap, startPos, startF, segs, recordRec = nu
   // 21.909s baseline: cp2F=14725, cp2V=247.9, launchV=266.9, projX=-149.8 -> predFin = 21909!
   const wallPen = process.env.WALL_HUG === "1" ? Math.max(0, minZLeft - (-144.4)) * 5.0 : 0;
   const projX = launchX + 3.5 * launchVx;
-  const aimPen = process.env.AIM_LEFT === "1" ? (Math.max(-155.5, projX) - (-150.0)) * 4.0 : 0;
+  const aimPen = process.env.AIM_LEFT === "1" ? (Math.max(-155.5, projX) - (-150.0)) * 7.5 : 0;
   const effCP2 = (launchF > 0 && launchV >= 245.0 && minY >= 0.22)
     ? cp2F + 7184.0 - (cp2V - 248.0) * 6.0 - (launchV - 267.0) * 3.5 + wallPen + aimPen
     : 99999;
