@@ -32,15 +32,15 @@ function getHeading(q) {
 
 function measureTailTarget(sim, carId, tailT) {
   sim.resetCar(carId);
-  let pz = 0;
+  let pz = 0, pfx = 0, pfz = 0;
   for (let f = 0; f < 9500; f++) {
     const s = sim.step(carId, ReplayRecorder.getControlsAtFrame(tailT, f), 1);
     const { x, y, z } = s.position;
+    const h = getHeading(s.quaternion);
     if (x <= TARGET_X && y < 5) {
-      const h = getHeading(s.quaternion);
-      return { f: f + 1, x, y, z, vz: (z - pz) * 1000, v: s.speedKmh, fx: h.fx, fz: h.fz };
+      return { f: f + 1, x, y, z, vz: (z - pz) * 1000, v: s.speedKmh, fx: h.fx, fz: h.fz, dfx: (h.fx - pfx) * 1000, dfz: (h.fz - pfz) * 1000 };
     }
-    pz = z;
+    pz = z; pfx = h.fx; pfz = h.fz;
   }
   throw new Error("Tail never reached TARGET_X");
 }
@@ -56,8 +56,8 @@ function extractOpenerSteer(openerT, startF, len) {
 
 function evalAlign(sim, carId, baseSnap, startPos, baseSteer, tailT, target, vec, recordRec = null) {
   sim.restore(baseSnap);
-  let pz = startPos.z, errS = 0;
-  let hitF = -1, hitZ = 0, hitVz = 0, hitV = 0, hitFx = 0, hitFz = 0, minY = 999;
+  let pz = startPos.z, pfx = 0, pfz = 0, errS = 0;
+  let hitF = -1, hitZ = 0, hitVz = 0, hitV = 0, hitFx = 0, hitFz = 0, hitDfx = 0, hitDfz = 0, minY = 999;
   const spanF = target.f - START_F + 40;
 
   for (let f = START_F; f < START_F + spanF + 120; f++) {
@@ -81,22 +81,24 @@ function evalAlign(sim, carId, baseSnap, startPos, baseSteer, tailT, target, vec
     if (recordRec) recordRec.recordFrame(c);
 
     const { x, y, z } = s.position;
+    const h = getHeading(s.quaternion);
     if (y < minY) minY = y;
     if (y < 0.22) break;
     if (x <= TARGET_X && y < 5) {
-      const h = getHeading(s.quaternion);
-      hitF = f + 1; hitZ = z; hitVz = (z - pz) * 1000; hitV = s.speedKmh; hitFx = h.fx; hitFz = h.fz;
+      hitF = f + 1; hitZ = z; hitVz = (z - pz) * 1000; hitV = s.speedKmh;
+      hitFx = h.fx; hitFz = h.fz; hitDfx = (h.fx - pfx) * 1000; hitDfz = (h.fz - pfz) * 1000;
       break;
     }
-    pz = z;
+    pz = z; pfx = h.fx; pfz = h.fz;
   }
 
   if (hitF < 0 || minY < 0.22) return { fitness: 99999, hitF: -1, stateErr: 9999, finF: -1 };
 
   const stateErr = Math.abs(hitZ - target.z) * 500.0
     + Math.abs(hitVz - target.vz) * 60.0
-    + Math.abs(hitV - target.v) * 15.0
-    + Math.hypot(hitFx - target.fx, hitFz - target.fz) * 2000.0;
+    + Math.abs(hitV - target.v) * 25.0
+    + Math.hypot(hitFx - target.fx, hitFz - target.fz) * 4000.0
+    + Math.hypot(hitDfx - target.dfx, hitDfz - target.dfz) * 400.0;
 
   let finF = -1, finV = 0;
   // Whenever recording (or very close match), splice tailT!
