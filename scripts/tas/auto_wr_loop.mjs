@@ -65,32 +65,34 @@ function findBestInDir(dir, prefix) {
 const wrDir = path.join(REPO, "replays");
 let currentWRPath = findBestInDir(wrDir, "summer1_wr_") || path.join(REPO, "replays/summer1_wr_latest.replay");
 let bestWR = verifyFull(currentWRPath)?.fin || 21908;
-console.log(`=== AUTONOMOUS WR LOOP v4 (S3-RES 1000Hz PWM, 14ms/kmh) | Procs=${N_PROCS} | Rounds=${MAX_ROUNDS} | Baseline WR=${(bestWR/1000).toFixed(3)}s (${path.basename(currentWRPath)}) ===`);
+console.log(`=== AUTONOMOUS WR LOOP v5 (WIDE-PP + RESIDUAL 1000Hz PWM, 11.5/11.5 law) | Procs=${N_PROCS} | Rounds=${MAX_ROUNDS} | Baseline WR=${(bestWR/1000).toFixed(3)}s (${path.basename(currentWRPath)}) ===`);
 
+const WIDE_SEED = "runs/cmaes_s3_wide_pp/wide_pp_r2/wpp_14800_cp2_14.825s.replay";
 const cfgs = [
-  { name: "s3res_sig045", sigma: "0.045", gens: "500" },
-  { name: "s3res_sig065", sigma: "0.065", gens: "500" },
-  { name: "s3res_sig035", sigma: "0.035", gens: "500" },
-  { name: "s3res_sig085", sigma: "0.085", gens: "500" },
+  { name: "wpp_wr_s06",   src: "wr",    sigma: "0.06", gens: "600" },
+  { name: "wpp_chain_s04",src: "chain", sigma: "0.04", gens: "600" },
+  { name: "wpp_wide_s06", src: "wide",  sigma: "0.06", gens: "600" },
+  { name: "wpp_chain_s03",src: "chain", sigma: "0.03", gens: "600" },
 ];
 let chainSeed = null;
 
 for (let round = 1; round <= MAX_ROUNDS; round++) {
   const cfg = cfgs[(round - 1) % cfgs.length];
-  // Alternate between chaining from best S3-Res and restarting fresh from current verified WR
-  const seedPath = (round % 2 === 0 && chainSeed && fs.existsSync(chainSeed))
-    ? path.relative(REPO, chainSeed)
-    : path.relative(REPO, currentWRPath);
-  const tag = `auto4_r${round}_${cfg.name}`;
+  let seedPath = path.relative(REPO, currentWRPath);
+  if (cfg.src === "chain" && chainSeed && fs.existsSync(chainSeed)) seedPath = path.relative(REPO, chainSeed);
+  else if (cfg.src === "wide" && fs.existsSync(path.join(REPO, WIDE_SEED))) seedPath = WIDE_SEED;
+
+  const tag = `auto5_r${round}_${cfg.name}`;
+  const roundDir = path.join(REPO, "runs/cmaes_s3_wide_pp", tag);
+  if (fs.existsSync(roundDir)) fs.rmSync(roundDir, { recursive: true, force: true });
   console.log(`\n==================== ROUND ${round}/${MAX_ROUNDS} (${tag}) | Seed=${seedPath} | Current WR=${(bestWR/1000).toFixed(3)}s ====================`);
 
-  // 1. S3 Residual 1000Hz PWM + Smooth Brake-Block Shifts (calibrated 14.0 ms/(km/h) launchV + 7.5 ms/m projX)
-  runNode(["scripts/tas/mp_cmaes_s3_res.mjs", seedPath, String(N_PROCS), cfg.gens, cfg.sigma, tag]);
+  // 1. S3 Hybrid Wide-Sweep + Closed-Loop Pure-Pursuit + 16 Residual 1000Hz PWM Knots
+  runNode(["scripts/tas/mp_cmaes_s3_wide_pp.mjs", seedPath, String(N_PROCS), cfg.gens, tag, cfg.sigma]);
 
-  const roundDir = path.join(REPO, "runs/cmaes_s3_res", tag);
-  const bestS3 = path.join(roundDir, "best_s3res.replay");
+  const bestS3 = path.join(roundDir, "best_wide_pp.replay");
   if (!fs.existsSync(bestS3)) {
-    console.log(`[Round ${round}] No improved S3-Res saved, advancing.`);
+    console.log(`[Round ${round}] No improved Wide-PP saved, advancing.`);
     continue;
   }
   chainSeed = bestS3;
@@ -120,7 +122,7 @@ for (let round = 1; round <= MAX_ROUNDS; round++) {
   console.log(`[Round ${round}] After CMA-PWM #1: ${v1 ? (v1.fin/1000).toFixed(3) + "s@" + v1.finV.toFixed(1) : "DNF"}`);
 
   // 4. Joint Jump-2 + Final Deck CMA-ES (350 gens)
-  const j2Tag = `auto4_s4j_r${round}`;
+  const j2Tag = `auto5_s4j_r${round}`;
   runNode(["scripts/tas/mp_cmaes_s4_joint.mjs", candBestPath, String(N_PROCS), "350", "0.035", j2Tag]);
   const j2Best = path.join(REPO, "runs/cmaes_s4_joint", j2Tag, "best_s4j.replay");
   if (fs.existsSync(j2Best)) {

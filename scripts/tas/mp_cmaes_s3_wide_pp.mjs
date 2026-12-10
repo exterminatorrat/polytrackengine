@@ -15,18 +15,21 @@ const TRACK_PATH = path.join(ASSET_DIR, "tracks/official/summer1.track");
 // Closed-Loop Pure-Pursuit 1000Hz PWM Exit (12750..Jump-2 Lip) through road geometry B -> CP2 -> Lip!
 // Directly discovers the wide-sweep (leftZ <= -143.5) straight-shot topology (221 -> 252+ km/h)
 // and records its exact 1000Hz replay for downstream S3-Res & S4-Joint optimization!
+// CLI: node scripts/tas/mp_cmaes_s3_wide_pp.mjs <seedReplay> <nProcs> <maxGens> <tag> [sigma0]
 const SEED_PATH = path.resolve(process.argv[2] || "replays/summer1_wr_21.904s.replay");
 const N_PROCS = Number(process.argv[3] || 10);
-const MAX_GENS = Number(process.argv[4] || 450);
-const TAG = process.argv[5] || "wide_pp_r1";
+const MAX_GENS = Number(process.argv[4] || 600);
+const TAG = process.argv[5] || "wide_pp_v2";
+const SIGMA0 = Number(process.argv[6] || 0.06);
 const OUT_DIR = path.join(REPO, "runs/cmaes_s3_wide_pp", TAG);
 
 const START_FRAME = 9350;
-const PP_START = 12700; // switch to closed-loop pure-pursuit at U-turn exit
+const PP_START = 12700; // switch to closed-loop pure-pursuit + residual PWM at U-turn exit
 const MAX_FRAME = 15850;
 const KNOT_STEP = 100;
 const N_STEER = Math.ceil((PP_START - START_FRAME) / KNOT_STEP) + 1; // 35 residual steer knots (9350..12750)
 const N_PP = 6; // [Kp1, Kp2, bxOff, bzOff, lipXOff, aimKick]
+const N_PP_RES = 16; // 16 residual 1000Hz steering knots on top of Pure-Pursuit (12700..15700 @ 200ms)
 
 function extractBase(toggles) {
   const span = PP_START - START_FRAME + 20;
@@ -53,6 +56,7 @@ function evalCandidate(sim, carId, baseSnap, base, vec, rec = null) {
   let accS = 0;
   const nBlk = base.blocks.length;
   const offPP = N_STEER + nBlk * 2;
+  const offPPRes = offPP + N_PP;
   const bs = new Float64Array(nBlk), be = new Float64Array(nBlk);
   for (let b = 0; b < nBlk; b++) {
     bs[b] = base.blocks[b].s + vec[N_STEER + b * 2] * 200;
@@ -126,6 +130,14 @@ function evalCandidate(sim, carId, baseSnap, base, vec, rec = null) {
     if (s.nextCheckpointIndex >= 3 && p.z > -52) {
       ppSteer = Math.max(-1, Math.min(1, ppSteer + aimKick));
     }
+    // Add smooth 1000Hz residual steering on top of Pure-Pursuit (12700..15700 @ 200ms)
+    if (f >= PP_START) {
+      const rf = Math.min(N_PP_RES - 1.0001, (f - PP_START) / 200);
+      const r0 = Math.floor(rf);
+      const rfrac = rf - r0;
+      const dPP = vec[offPPRes + r0] * (1 - rfrac) + vec[offPPRes + r0 + 1] * rfrac;
+      ppSteer = Math.max(-1, Math.min(1, ppSteer + dPP));
+    }
     curPPSteer = ppSteer;
 
     // Dense progress
@@ -154,9 +166,7 @@ function evalCandidate(sim, carId, baseSnap, base, vec, rec = null) {
     projX = launchX + 3.5 * launchVx;
     const aimPen = Math.max(0, projX - (-155.5)) * 11.5 + Math.max(0, (-161.5) - projX) * 6.0;
     effCP2 = (launchF - 821) + (266.5 - launchV) * 11.5 + aimPen;
-    // Slight bonus for exploring wide outer-curb exits (leftZ <= -142.5)
-    const wideBonus = Math.max(0, Math.min(3.5, (-141.5) - minZLeft)) * 4.0;
-    fitness = effCP2 - wideBonus;
+    fitness = effCP2;
   } else if (cp2F > 0 && minY >= 0.22) {
     fitness = 30000 + (cp2F - 14000) - cp2V * 2.0 - maxProg;
   }
@@ -191,10 +201,10 @@ if (process.env.MP_WORKER === "1") {
   for (let f = 0; f < START_FRAME; f++) sim0.step(car0, ReplayRecorder.getControlsAtFrame(toggles, f), 1);
   const baseSnap = sim0.snapshot();
 
-  const N_DIM = N_STEER + base.blocks.length * 2 + N_PP;
-  const mean = new Float64Array(N_DIM); // vec=0 => exact 9350..12700 + pure-pursuit exit (273+ km/h on Gen 0!)
+  const N_DIM = N_STEER + base.blocks.length * 2 + N_PP + N_PP_RES;
+  const mean = new Float64Array(N_DIM); // vec=0 => exact 9350..12700 + pure-pursuit exit (269+ km/h on Gen 0!)
   const baseRes = evalCandidate(sim0, car0, baseSnap, base, mean);
-  console.log(`=== S3 WIDE-SWEEP + PURE-PURSUIT 1000Hz CMA-ES (${N_PROCS} procs) | N=${N_DIM} (${base.blocks.length} brk blocks) ===`);
+  console.log(`=== S3 WIDE-SWEEP + PURE-PURSUIT + RESIDUAL 1000Hz CMA-ES (${N_PROCS} procs) | N=${N_DIM} (${base.blocks.length} brk blocks) | sig0=${SIGMA0} ===`);
   console.log(`  Seed=${path.basename(SEED_PATH)} | Base: CP2=${(baseRes.cp2F/1000).toFixed(3)}s@${baseRes.cp2V.toFixed(1)} Lip=${(baseRes.launchF/1000).toFixed(3)}s@${baseRes.launchV.toFixed(1)} projX=${baseRes.projX.toFixed(1)} leftZ=${baseRes.minZLeft.toFixed(1)} effCP2=${baseRes.effCP2.toFixed(1)}`);
 
   const LAMBDA = 48, MU = 24;
@@ -211,7 +221,7 @@ if (process.env.MP_WORKER === "1") {
   const cmu = Math.min(1 - c1, 2 * (muEff - 2 + 1 / muEff) / ((N_DIM + 2) ** 2 + muEff));
   const damps = 1 + 2 * Math.max(0, Math.sqrt((muEff - 1) / (N_DIM + 1)) - 1) + cs;
   const chiN = Math.sqrt(N_DIM) * (1 - 1 / (4 * N_DIM) + 1 / (21 * N_DIM * N_DIM));
-  let sigma = 0.08;
+  let sigma = SIGMA0;
   const pc = new Float64Array(N_DIM);
   const ps = new Float64Array(N_DIM);
   const C = new Float64Array(N_DIM).fill(1.0);
