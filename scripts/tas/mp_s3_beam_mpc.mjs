@@ -24,7 +24,7 @@ const OUT_TAG = process.argv[7] || "beam_s3";
 const OUT_DIR = path.join(REPO, "runs/s3_beam_mpc", OUT_TAG);
 
 const STEP_MS = Number(process.env.STEP_MS || 250);
-const MAX_DEPTH = Math.ceil((16600 - START_F) / STEP_MS);
+const MAX_DEPTH = Number(process.env.STOP_DEPTH || Math.ceil((16600 - START_F) / STEP_MS));
 
 // Action tables: { up, down, u (steer duty in [-1, 1]) }
 const ENTRY_ACTIONS = [
@@ -52,7 +52,7 @@ const MID_ACTIONS = [
 ];
 
 function getActionsForDepth(d) {
-  return d < 6 ? ENTRY_ACTIONS : MID_ACTIONS;
+  return (START_F + d * STEP_MS) < 10100 ? ENTRY_ACTIONS : MID_ACTIONS;
 }
 
 function buildSpine(sim, carId, toggles, startF) {
@@ -241,10 +241,11 @@ if (process.env.BM_WORKER === "1") {
     return out;
   }
 
-  function saveReplay(actions, fname) {
+  function saveReplay(actions, fname, appendWD = 0) {
     const rec = new ReplayRecorder();
     for (let f = 0; f < START_F; f++) rec.recordFrame(ReplayRecorder.getControlsAtFrame(openerT, f));
     const vr = evalSequence(sim, carId, baseSnap, startPos, spine, actions, rec);
+    for (let f = 0; f < appendWD; f++) rec.recordFrame({ up: true, down: false, left: false, right: true, reset: false });
     fs.writeFileSync(path.join(OUT_DIR, fname), rec.serialize());
     fs.writeFileSync(path.join(OUT_DIR, "best_beam.replay"), rec.serialize());
     return vr;
@@ -353,6 +354,13 @@ if (process.env.BM_WORKER === "1") {
     const maxV = Math.max(...beam.map(b => b.res.v));
     const el = (Date.now() - t0) / 1000;
     console.log(`[d=${d + 1}/${MAX_DEPTH} | f=${START_F + (d + 1) * STEP_MS} | ${el.toFixed(1)}s] cands=${candidates.length} alive=${alive.length} beam=${beam.length} | topS=${top.s.toFixed(0)}m@${top.v.toFixed(0)} | maxV=${maxV.toFixed(0)} minZ=${minZ.toFixed(1)} | launches=${totalLaunches} bestPred=${bestPred.toFixed(1)}ms`);
+    if (d + 1 === MAX_DEPTH && totalLaunches === 0) {
+      const bestWide = alive.filter(a => a.res.minZLeft <= -142.0)[0] || alive[0];
+      if (bestWide) {
+        saveReplay(bestWide.actions, "beam_handoff_wide.replay", 2200);
+        console.log(`💾 SAVED HANDOFF -> beam_handoff_wide.replay (s=${bestWide.res.s.toFixed(0)}m v=${bestWide.res.v.toFixed(1)} minZ=${bestWide.res.minZLeft.toFixed(1)})`);
+      }
+    }
   }
 
   for (const w of workers) w.send({ type: "exit" });
