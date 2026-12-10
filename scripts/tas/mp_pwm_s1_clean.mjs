@@ -32,7 +32,7 @@ function evalSmoothS1(sim, carId, baseSnap, seedT, g, recordRec = null) {
   sim.restore(baseSnap);
   let err = 0, dir = 0;
   let hookF = -1, cp0F = -1, cp0V = 0, cp0Z = 0, v2405 = 0, x2405 = 0, z2405 = 0, cp1F = -1, cp1V = 0;
-  let minY = 999;
+  let minY = 999, minX = 320;
   const u = g.u, n = u.length, span = g.s1End;
 
   // Phase 1: Smooth PWM opening from f=0 until x <= g.hookX (or f >= g.s1End)
@@ -58,7 +58,8 @@ function evalSmoothS1(sim, carId, baseSnap, seedT, g, recordRec = null) {
     if (recordRec) recordRec.recordFrame(c);
     const { x, y, z } = s.position;
     if (y < minY) minY = y;
-    if (y < 52.0 || y > 62.0) return { ok: false, score: -99999 };
+    if (x < minX) minX = x;
+    if (y < 52.0 || y > 62.0) return { ok: true, score: -5000 + (320 - minX) * 10, cp0F: -1, cp0V: 0, cp0Z: 0, v2405, x2405, z2405, cp1F: -1, cp1V: 0, minY };
     if (f + 1 === 2405) { v2405 = s.speedKmh; x2405 = x; z2405 = z; }
     if (hookF === -1 && (x <= g.hookX || f >= g.s1End)) {
       hookF = f + 1;
@@ -68,7 +69,7 @@ function evalSmoothS1(sim, carId, baseSnap, seedT, g, recordRec = null) {
       break;
     }
   }
-  if (cp0F === -1 || cp0F > 4120) return { ok: false, score: -99999 };
+  if (cp0F === -1 || cp0F > 4160) return { ok: true, score: -4000 + (320 - minX) * 15, cp0F: -1, cp0V: 0, cp0Z: 0, v2405, x2405, z2405, cp1F: -1, cp1V: 0, minY };
 
   // Continue through S2 (CP0 -> CP1) using seedT's bevel/ramp controls to verify clean downward ramp landing!
   for (let f = cp0F; f < 9550; f++) {

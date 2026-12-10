@@ -48,14 +48,14 @@ function extractS3Segs(sim, carId, toggles, startF) {
   const baseSnap = sim.snapshot();
   const segs = [];
   let curMask = -1;
-  for (let f = startF; f < 16200; f++) {
+  for (let f = startF; f < 19000; f++) {
     const c = ReplayRecorder.getControlsAtFrame(toggles, f);
     const m = ctrlToMask(c);
     if (m !== curMask) { if (curMask !== -1) segs.push({ dEnd: arc, mask: curMask }); curMask = m; }
     const s = sim.step(carId, c, 1);
     arc += Math.hypot(s.position.x - prevX, s.position.y - prevY, s.position.z - prevZ);
     prevX = s.position.x; prevY = s.position.y; prevZ = s.position.z;
-    if (s.nextCheckpointIndex >= 3 && s.position.z >= -12.0) {
+    if (s.nextCheckpointIndex >= 3 && s.position.z >= 146.0) {
       if (curMask !== -1) segs.push({ dEnd: arc, mask: curMask });
       break;
     }

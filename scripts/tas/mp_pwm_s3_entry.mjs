@@ -186,7 +186,7 @@ if (process.env.PWME_WORKER === "1") {
   for (let f = 0; f < START_FRAME; f++) sim.step(carId, ReplayRecorder.getControlsAtFrame(seedT, f), 1);
   const baseSnap = sim.snapshot();
 
-  const initG = extractCurves(seedT, START_FRAME, 15250, 32);
+  const initG = extractCurves(seedT, START_FRAME, 15250, 80);
   const initRes = evalPwmEntry(sim, carId, baseSnap, START_FRAME, initG, s4Tail, 22200);
 
   const rng = makeRng(((Date.now() ^ (wid * 1000003)) >>> 0));
@@ -231,10 +231,10 @@ if (process.env.PWME_WORKER === "1") {
   for (let f = 0; f < START_FRAME; f++) sim0.step(car0, ReplayRecorder.getControlsAtFrame(seedT, f), 1);
   const baseSnap = sim0.snapshot();
 
-  const initG = extractCurves(seedT, START_FRAME, 15250, 32);
+  const initG = extractCurves(seedT, START_FRAME, 15250, 80);
   const initRes = evalPwmEntry(sim0, car0, baseSnap, START_FRAME, initG, s4Tail, 22200);
 
-  console.log(`MP Full-S3 Continuous PWM [steer, brake, up] (${N_PROCS} OS procs) | Seed=${path.basename(SEED_PATH)} | f=${START_FRAME} | 32 knots | Q=${PWM_Q}ms`);
+  console.log(`MP Full-S3 Continuous PWM [steer, brake, up] (${N_PROCS} OS procs) | Seed=${path.basename(SEED_PATH)} | f=${START_FRAME} | 80 knots | Q=${PWM_Q}ms`);
   console.log(`  Baseline: ${initRes.finishF > 0 ? (initRes.finishF/1000).toFixed(3)+"s @ "+initRes.finV.toFixed(1) : "DNF"} | CP1=${(initRes.cp1F/1000).toFixed(3)}s@${initRes.cp1V.toFixed(1)} | CP2=${(initRes.cp2F/1000).toFixed(3)}s@${initRes.cp2V.toFixed(1)} | launch=${(initRes.launchF/1000).toFixed(3)}s@${initRes.launchV.toFixed(1)} | eff=${initRes.effLaunch.toFixed(1)}`);
 
   let bestFin = initRes.finishF > 0 ? initRes.finishF : 22200;

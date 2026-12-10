@@ -55,11 +55,11 @@ function mutateRamp(inSegs, mode, rng) {
     if (r < 0.55 && segs.length > 2) {
       const df = Math.round((rng() * 2 - 1) * (mode === "macro" ? 110 : 12));
       const lo = idx === 0 ? START_FRAME + 10 : segs[idx - 1].fEnd + 4;
-      const hi = idx === segs.length - 2 ? 6450 : segs[idx + 1].fEnd - 4;
+      const hi = idx === segs.length - 2 ? 7950 : segs[idx + 1].fEnd - 4;
       if (hi > lo) segs[idx].fEnd = Math.max(lo, Math.min(hi, segs[idx].fEnd + df));
     } else if (r < 0.80) {
       segs[idx].mask = HOOK_MASKS[Math.floor(rng() * HOOK_MASKS.length)];
-    } else if (r < 0.92 && segs.length < 12) {
+    } else if (r < 0.92 && segs.length < 80) {
       const prevF = idx === 0 ? START_FRAME : segs[idx - 1].fEnd;
       if (segs[idx].fEnd - prevF > 20) {
         segs.splice(idx, 0, { fEnd: Math.round(prevF + (segs[idx].fEnd - prevF) * (0.25 + rng() * 0.5)), mask: HOOK_MASKS[Math.floor(rng() * HOOK_MASKS.length)] });
@@ -101,6 +101,19 @@ function evalRamp(sim, carId, baseSnap, segs, recordRec = null) {
   return { ok: true, score, cp0F, cp0V, v5500, x6500: x8000, y6500: y8000, z6500: z8000, v6500: v8000 };
 }
 
+function ctrlToMask(c) { return (c.up ? 1 : 0) | (c.right ? 2 : 0) | (c.down ? 4 : 0) | (c.left ? 8 : 0); }
+
+function extractSeedRampSegs(toggles, startF = START_FRAME, endF = 8000) {
+  const segs = [];
+  let curM = -1;
+  for (let f = startF; f < endF; f++) {
+    const m = ctrlToMask(ReplayRecorder.getControlsAtFrame(toggles, f));
+    if (m !== curM) { if (curM !== -1) segs.push({ fEnd: f, mask: curM }); curM = m; }
+  }
+  segs.push({ fEnd: 8200, mask: curM });
+  return segs;
+}
+
 if (process.env.RAMP_WORKER === "1") {
   const wid = Number(process.env.MP_WID);
   const sim = await PolyTrackSim.create(ASSET_DIR);
@@ -109,10 +122,11 @@ if (process.env.RAMP_WORKER === "1") {
   const seedT = ReplayRecorder.deserialize(fs.readFileSync(SEED_PATH, "utf8").trim());
   for (let f = 0; f < START_FRAME; f++) sim.step(carId, ReplayRecorder.getControlsAtFrame(seedT, f), 1);
   const baseSnap = sim.snapshot();
+  const seedSegs = extractSeedRampSegs(seedT, START_FRAME, 8000);
 
   const rng = makeRng(((Date.now() ^ (wid * 2654435761)) >>> 0));
-  let pool = [];
-  let bestScore = -9999;
+  let pool = [seedSegs];
+  let bestScore = 0;
 
   process.on("message", (msg) => {
     if (msg.type === "sync") { pool = msg.pool; bestScore = msg.bestScore; }
@@ -121,7 +135,7 @@ if (process.env.RAMP_WORKER === "1") {
   const endTime = Date.now() + DURATION_SEC * 1000;
   let evals = 0, hits = 0;
   while (Date.now() < endTime) {
-    const cand = (pool.length === 0 || (pool.length < 8 && rng() < 0.45) || rng() < 0.15)
+    const cand = rng() < 0.08
       ? randomRampSegs(rng)
       : mutateRamp(pool[Math.floor(rng() * pool.length)], rng() < 0.5 ? "macro" : "fine", rng);
     const res = evalRamp(sim, carId, baseSnap, cand);
