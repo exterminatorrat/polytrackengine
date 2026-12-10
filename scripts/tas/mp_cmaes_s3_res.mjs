@@ -30,19 +30,22 @@ const N_STEER = Math.ceil(SPAN / KNOT_STEP) + 1; // 64 knots
 
 function extractBase(toggles) {
   const steer = new Int8Array(SPAN + 200);
+  const up = new Uint8Array(SPAN + 200);
+  const down = new Uint8Array(SPAN + 200);
   const blocks = [];
-  let inBrk = false, bStart = 0;
+  let inBrk = false, bStart = 0, bUp = 0;
   for (let i = 0; i < SPAN + 200; i++) {
     const f = START_FRAME + i;
     const c = ReplayRecorder.getControlsAtFrame(toggles, f);
     steer[i] = (c.right ? 1 : 0) - (c.left ? 1 : 0);
-    if (c.down && !inBrk) { inBrk = true; bStart = f; }
-    else if (!c.down && inBrk) { inBrk = false; if (f - bStart >= 10) blocks.push({ s: bStart, e: f }); }
+    up[i] = c.up ? 1 : 0;
+    down[i] = c.down ? 1 : 0;
+    if (c.down && !inBrk) { inBrk = true; bStart = f; bUp = up[i]; }
+    else if (!c.down && inBrk) { inBrk = false; if (f - bStart >= 15) blocks.push({ s: bStart, e: f, up: bUp }); }
   }
-  if (inBrk) blocks.push({ s: bStart, e: START_FRAME + SPAN + 200 });
-  // Keep up to first 4 brake blocks (in 21.904s: 9382..9969, 12333..12396, 12581..12631, plus jump-2 lip)
+  if (inBrk) blocks.push({ s: bStart, e: START_FRAME + SPAN + 200, up: bUp });
   const activeBlocks = blocks.filter(b => b.s < 15000).slice(0, 4);
-  return { steer, blocks: activeBlocks };
+  return { steer, up, down, blocks: activeBlocks };
 }
 
 function evalCandidate(sim, carId, baseSnap, base, vec, rec = null) {
@@ -74,11 +77,17 @@ function evalCandidate(sim, carId, baseSnap, base, vec, rec = null) {
     if (accS >= 0.5) { right = true; accS -= 1; }
     else if (accS <= -0.5) { left = true; accS += 1; }
 
-    let down = false;
-    for (let b = 0; b < nBlk; b++) {
-      if (f >= bs[b] && f < be[b]) { down = true; break; }
+    let up = !!base.up[i], down = !!base.down[i];
+    if (f < 15100 && nBlk > 0) {
+      let inOrig = false, inShift = false, shiftUp = false;
+      for (let b = 0; b < nBlk; b++) {
+        if (f >= base.blocks[b].s && f < base.blocks[b].e) inOrig = true;
+        if (f >= bs[b] && f < be[b]) { inShift = true; shiftUp = !!base.blocks[b].up; }
+      }
+      if (inShift) { down = true; up = shiftUp; }
+      else if (inOrig) { down = false; up = true; }
     }
-    const c = { up: !down, down, left, right };
+    const c = { up, down, left, right };
     const s = sim.step(carId, c, 1);
     if (rec) rec.recordFrame(c);
 
@@ -108,11 +117,11 @@ function evalCandidate(sim, carId, baseSnap, base, vec, rec = null) {
   let effCP2 = 99999, projX = 0;
   if (launchF > 0 && minY >= 0.22 && launchV >= 245.0) {
     projX = launchX + 3.5 * launchVx;
-    // Empirically calibrated Jump-2 physics:
-    //   1 km/h at Jump-2 lip = 14.0 ms at Finish (verified: -37ms lip & -4.4 km/h = +19ms finish!)
-    //   1 m of projX right of -155.5 = 7.5 ms at Finish
-    const aimPen = Math.max(0, projX - (-155.5)) * 7.5 + Math.max(0, (-161.5) - projX) * 6.0;
-    effCP2 = (launchF - 821) + (266.5 - launchV) * 14.0 + aimPen;
+    // Empirically verified to within 1ms across 5 distinct closed S3->S4 runs (49ms span):
+    //   1 km/h at Jump-2 lip = 11.5 ms at Finish
+    //   1 m of projX right of -155.5 = 11.5 ms at Finish
+    const aimPen = Math.max(0, projX - (-155.5)) * 11.5 + Math.max(0, (-161.5) - projX) * 6.0;
+    effCP2 = (launchF - 821) + (266.5 - launchV) * 11.5 + aimPen;
     fitness = effCP2;
   } else if (cp2F > 0 && minY >= 0.22) {
     fitness = 30000 + (cp2F - 14000) - cp2V * 2.0 - maxProg;
