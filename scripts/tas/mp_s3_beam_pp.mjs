@@ -23,24 +23,27 @@ const OUT_DIR = path.join(REPO, "runs/beam_s3_pp", TAG);
 
 const START_FRAME = 9150;
 const CHUNK_MS = 150;
-const N_STEPS = 24; // 9150 -> 12750 (3.60s covering entire CP1 entry + banked U-turn!)
+const N_STEPS = 36; // 9150 -> 14550 (5.40s: entire CP1 entry + banked U-turn + wide-sweep straight shot to B/CP2!)
 
 // Clean 1000Hz PWM macro-actions: [steerDuty, downBool]
 const ACTIONS = [
-  { name: "W",    steer:  0.00, down: false },
-  { name: "WD35", steer:  0.35, down: false },
-  { name: "WD65", steer:  0.65, down: false },
-  { name: "WD",   steer:  1.00, down: false },
-  { name: "WA50", steer: -0.50, down: false },
-  { name: "WA",   steer: -1.00, down: false },
-  { name: "SD",   steer:  1.00, down: true  },
-  { name: "SD50", steer:  0.50, down: true  },
+  { name: "W",    steer:  0.00, down: false }, // 0
+  { name: "WD08", steer:  0.08, down: false }, // 1 (~1.1° R)
+  { name: "WD18", steer:  0.18, down: false }, // 2 (~2.1° R)
+  { name: "WD40", steer:  0.40, down: false }, // 3
+  { name: "WD70", steer:  0.70, down: false }, // 4
+  { name: "WD",   steer:  1.00, down: false }, // 5
+  { name: "WA50", steer: -0.50, down: false }, // 6
+  { name: "WA",   steer: -1.00, down: false }, // 7
+  { name: "SD",   steer:  1.00, down: true  }, // 8
+  { name: "SD50", steer:  0.50, down: true  }, // 9
 ];
 
-// U-turn centerline arc-progress waypoints (pure track geometry from CP1 around bank to A=(-205.8,-144.6))
+// Full S3 centerline arc-progress waypoints (CP1 -> Bank -> A=(-205.8,-144.6) -> B=(-108.9,-97.6) -> CP2 -> Lip)
 const ARC_PTS = [
   [-178, -2.6], [-212, -14], [-235, -35], [-245, -62],
-  [-245, -90],  [-234, -115], [-218, -135], [-205.8, -144.6], [-175, -138]
+  [-245, -90],  [-234, -115], [-218, -135], [-205.8, -144.6],
+  [-165, -132], [-130, -115], [-108.9, -97.6], [-100.5, -82.0], [-100.5, -25.0]
 ];
 
 function arcProgress(x, z) {
@@ -146,11 +149,15 @@ if (process.env.MP_WORKER === "1") {
         const { lastState, minY, cp1F } = replayActions(sim, carId, baseSnap, seq);
         if (!lastState || minY < 0.22 || lastState.speedKmh < 120) continue;
         const p = lastState.position;
+        const fEnd = START_FRAME + seq.length * CHUNK_MS;
+        // Stay ON the elevated banked U-turn road (y >= 9.5 after climb), NEVER fly off into the grass (y=0.3)!
+        if (fEnd >= 10200 && p.y < 9.5) continue;
+        if (p.x < -256 || p.z < -149) continue;
         const { s, latErr } = arcProgress(p.x, p.z);
-        if (latErr > 16) continue;
-        // Score: maximize arc distance + speed bonus (favor fast non-drift wide sweep!)
-        const score = s + lastState.speedKmh * 0.45 - latErr * 0.8;
-        out.push({ seq, score, s, v: lastState.speedKmh, x: p.x, z: p.z, cp1F });
+        if (latErr > 18) continue;
+        // Score: maximize arc distance + moderate speed bonus (speed bucketing preserves braking paths!)
+        const score = s + lastState.speedKmh * 0.25 - latErr * 0.5;
+        out.push({ seq, score, s, v: lastState.speedKmh, x: p.x, z: p.z, y: p.y, cp1F });
       }
       process.send({ type: "expanded", out });
     } else if (msg.type === "rollout") {
@@ -200,8 +207,10 @@ if (process.env.MP_WORKER === "1") {
 
   for (let step = 0; step < N_STEPS; step++) {
     const fNow = START_FRAME + step * CHUNK_MS;
-    // Allow braking ONLY in entry window (9150..10350) -> ZERO mid-turn brakes!
-    const allowedActs = fNow < 10350 ? [0, 1, 2, 3, 4, 5, 6, 7] : [0, 1, 2, 3, 4];
+    // Phase-appropriate action sets: entry brake (9150..10350), bank (10350..12600), micro-PWM straight shot (12600..14550)
+    const allowedActs = fNow < 10350
+      ? [0, 3, 4, 5, 6, 7, 8, 9]
+      : (fNow < 12600 ? [0, 3, 4, 5, 6, 8] : [0, 1, 2, 3, 4, 5, 6]);
     const cands = [];
     for (const seq of beam) {
       for (const a of allowedActs) cands.push([...seq, a]);
@@ -217,12 +226,12 @@ if (process.env.MP_WORKER === "1") {
       w.send({ type: "expand", seqs: batches[wi] });
     })));
 
-    // Diverse spatial bucketing by (x, z) so we keep BOTH wide outer-curb AND tight lines!
+    // Diverse (x, z, speed) bucketing so braking AND fast lines BOTH survive!
     results.sort((a, b) => b.score - a.score);
     const nextBeam = [];
     const seen = new Set();
     for (const r of results) {
-      const key = `${Math.round(r.x / 3)}_${Math.round(r.z / 3)}`;
+      const key = `${Math.round(r.x / 3)}_${Math.round(r.z / 3)}_${Math.round(r.v / 18)}`;
       if (!seen.has(key)) {
         seen.add(key);
         nextBeam.push(r.seq);
