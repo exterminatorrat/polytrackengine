@@ -1,0 +1,272 @@
+import fs from "node:fs";
+import path from "node:path";
+import { fork } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { PolyTrackSim } from "../../sim/engine.mjs";
+import { ReplayRecorder } from "../../sim/replay.mjs";
+
+const __filename = fileURLToPath(import.meta.url);
+const REPO = path.resolve(path.dirname(__filename), "../..");
+const ASSET_DIR = path.join(REPO, "vendor/polytrack/0.6.3");
+const TRACK_PATH = path.join(ASSET_DIR, "tracks/official/summer1.track");
+
+// CLI: node scripts/tas/mp_s3_beam_pp.mjs <seedReplay> <nProcs> <beamWidth> <tag>
+// Global Receding-Horizon Beam Search over the Banked U-Turn (f=9150 -> 12850, 150ms chunks)
+// with 1000Hz PWM actions (W, W+35%D, W+65%D, WD, WA, SD, S+50%D) ->
+// followed by Closed-Loop Pure-Pursuit + Jump-2 Ramp WD-aim sweep on ALL beam survivors!
+// Zero local minima: discovers brand-new U-turn topologies (including no-mid-brake wide-sweep)!
+const SEED_PATH = path.resolve(process.argv[2] || "replays/summer1_wr_21.904s.replay");
+const N_PROCS = Number(process.argv[3] || 10);
+const BEAM_W = Number(process.argv[4] || 80);
+const TAG = process.argv[5] || "beam_pp_r1";
+const OUT_DIR = path.join(REPO, "runs/beam_s3_pp", TAG);
+
+const START_FRAME = 9150;
+const CHUNK_MS = 150;
+const N_STEPS = 24; // 9150 -> 12750 (3.60s covering entire CP1 entry + banked U-turn!)
+
+// Clean 1000Hz PWM macro-actions: [steerDuty, downBool]
+const ACTIONS = [
+  { name: "W",    steer:  0.00, down: false },
+  { name: "WD35", steer:  0.35, down: false },
+  { name: "WD65", steer:  0.65, down: false },
+  { name: "WD",   steer:  1.00, down: false },
+  { name: "WA50", steer: -0.50, down: false },
+  { name: "WA",   steer: -1.00, down: false },
+  { name: "SD",   steer:  1.00, down: true  },
+  { name: "SD50", steer:  0.50, down: true  },
+];
+
+// U-turn centerline arc-progress waypoints (pure track geometry from CP1 around bank to A=(-205.8,-144.6))
+const ARC_PTS = [
+  [-178, -2.6], [-212, -14], [-235, -35], [-245, -62],
+  [-245, -90],  [-234, -115], [-218, -135], [-205.8, -144.6], [-175, -138]
+];
+
+function arcProgress(x, z) {
+  let bestDist = 1e9, bestS = 0, cum = 0;
+  for (let i = 0; i < ARC_PTS.length - 1; i++) {
+    const [x0, z0] = ARC_PTS[i], [x1, z1] = ARC_PTS[i + 1];
+    const dx = x1 - x0, dz = z1 - z0;
+    const len2 = dx * dx + dz * dz;
+    const t = Math.max(0, Math.min(1, ((x - x0) * dx + (z - z0) * dz) / len2));
+    const px = x0 + t * dx, pz = z0 + t * dz;
+    const d = Math.hypot(x - px, z - pz);
+    const len = Math.sqrt(len2);
+    if (d < bestDist) { bestDist = d; bestS = cum + t * len; }
+    cum += len;
+  }
+  return { s: bestS, latErr: bestDist };
+}
+
+function replayActions(sim, carId, baseSnap, actSeq, rec = null) {
+  sim.restore(baseSnap);
+  let accS = 0, minY = 999, prevX = -152, prevZ = -2.6;
+  let lastState = null, cp1F = -1;
+  for (let step = 0; step < actSeq.length; step++) {
+    const a = ACTIONS[actSeq[step]];
+    for (let k = 0; k < CHUNK_MS; k++) {
+      const f = START_FRAME + step * CHUNK_MS + k;
+      accS += a.steer;
+      let left = false, right = false;
+      if (accS >= 0.5) { right = true; accS -= 1; }
+      else if (accS <= -0.5) { left = true; accS += 1; }
+      const c = { up: !a.down, down: a.down, left, right };
+      const s = sim.step(carId, c, 1);
+      if (rec) rec.recordFrame(c);
+      if (s.position.y < minY) minY = s.position.y;
+      if (cp1F < 0 && s.nextCheckpointIndex >= 2) cp1F = f + 1;
+      prevX = s.position.x; prevZ = s.position.z;
+      lastState = s;
+    }
+  }
+  return { lastState, minY, cp1F, prevX, prevZ, accS };
+}
+
+function rolloutPurePursuit(sim, carId, startFrame, startPos, kp, zSw, rec = null) {
+  let px = startPos.x, pz = startPos.z, accS = 0, ppSteer = 0.5;
+  let cp2F = -1, cp2V = 0, launchF = -1, launchV = 0, launchX = 0, launchVx = 0;
+  let minY = 999, minZLeft = 999;
+
+  for (let f = startFrame; f < 15850; f++) {
+    accS += ppSteer;
+    let left = false, right = false;
+    if (accS >= 0.5) { right = true; accS -= 1; }
+    else if (accS <= -0.5) { left = true; accS += 1; }
+    const c = { up: true, down: false, left, right };
+    const s = sim.step(carId, c, 1);
+    if (rec) rec.recordFrame(c);
+
+    const p = s.position;
+    const vx = (p.x - px) * 1000, vz = (p.z - pz) * 1000;
+    px = p.x; pz = p.z;
+    if (p.y < minY) minY = p.y;
+    if (p.x < -150 && p.z < minZLeft) minZLeft = p.z;
+
+    if (cp2F < 0 && s.nextCheckpointIndex >= 3) { cp2F = f + 1; cp2V = s.speedKmh; }
+    if (cp2F > 0 && launchF < 0 && p.z >= -25.0 && p.y >= 15.0) {
+      launchF = f + 1; launchV = s.speedKmh; launchX = p.x; launchVx = vx;
+      break;
+    }
+    if (p.y < 0.1 || s.speedKmh < 40) break;
+
+    if (s.nextCheckpointIndex >= 3 && p.z > zSw) {
+      ppSteer = 1.0;
+    } else {
+      let tx = -109.0, tz = -97.5;
+      if (s.nextCheckpointIndex >= 3) { tx = -101.0; tz = -15.0; }
+      else if (p.x > -119 && p.z > -113.5) { tx = -101.0; tz = -76.0; }
+      const dx = tx - p.x, dz = tz - p.z;
+      const err = Math.atan2(vx * dz - vz * dx, vx * dx + vz * dz);
+      ppSteer = Math.max(-1, Math.min(1, kp * err));
+    }
+  }
+
+  let effCP2 = 99999, projX = 0;
+  if (launchF > 0 && minY >= 0.22 && launchV >= 245.0) {
+    projX = launchX + 3.5 * launchVx;
+    const aimPen = Math.max(0, projX - (-155.5)) * 11.5 + Math.max(0, (-161.5) - projX) * 6.0;
+    effCP2 = (launchF - 821) + (266.5 - launchV) * 11.5 + aimPen;
+  }
+  return { effCP2, cp2F, cp2V, launchF, launchV, projX, minZLeft, minY };
+}
+
+if (process.env.MP_WORKER === "1") {
+  const sim = await PolyTrackSim.create(ASSET_DIR);
+  const carId = sim.createCar(sim.loadTrackFile(TRACK_PATH));
+  const toggles = ReplayRecorder.deserialize(fs.readFileSync(SEED_PATH, "utf8").trim());
+  sim.resetCar(carId);
+  for (let f = 0; f < START_FRAME; f++) sim.step(carId, ReplayRecorder.getControlsAtFrame(toggles, f), 1);
+  const baseSnap = sim.snapshot();
+
+  process.on("message", (msg) => {
+    if (msg.type === "expand") {
+      const out = [];
+      for (const seq of msg.seqs) {
+        const { lastState, minY, cp1F } = replayActions(sim, carId, baseSnap, seq);
+        if (!lastState || minY < 0.22 || lastState.speedKmh < 120) continue;
+        const p = lastState.position;
+        const { s, latErr } = arcProgress(p.x, p.z);
+        if (latErr > 16) continue;
+        // Score: maximize arc distance + speed bonus (favor fast non-drift wide sweep!)
+        const score = s + lastState.speedKmh * 0.45 - latErr * 0.8;
+        out.push({ seq, score, s, v: lastState.speedKmh, x: p.x, z: p.z, cp1F });
+      }
+      process.send({ type: "expanded", out });
+    } else if (msg.type === "rollout") {
+      const out = [];
+      for (const seq of msg.seqs) {
+        const { lastState, minY, cp1F } = replayActions(sim, carId, baseSnap, seq);
+        if (!lastState || minY < 0.22) continue;
+        const snapEnd = sim.snapshot();
+        const startF = START_FRAME + seq.length * CHUNK_MS;
+        let best = null;
+        for (const kp of [2.2, 2.8, 3.6]) {
+          for (const zSw of [-82, -70, -58]) {
+            sim.restore(snapEnd);
+            const r = rolloutPurePursuit(sim, carId, startF, lastState.position, kp, zSw);
+            if (r.launchF > 0 && (!best || r.effCP2 < best.effCP2)) {
+              best = { ...r, kp, zSw, seq, cp1F, exitV: lastState.speedKmh, exitZ: lastState.position.z };
+            }
+          }
+        }
+        if (best) out.push(best);
+      }
+      process.send({ type: "rolled", out });
+    } else if (msg.type === "stop") {
+      process.exit(0);
+    }
+  });
+  process.send({ type: "ready" });
+} else {
+  fs.mkdirSync(OUT_DIR, { recursive: true });
+  const sim0 = await PolyTrackSim.create(ASSET_DIR);
+  const car0 = sim0.createCar(sim0.loadTrackFile(TRACK_PATH));
+  const toggles = ReplayRecorder.deserialize(fs.readFileSync(SEED_PATH, "utf8").trim());
+  sim0.resetCar(car0);
+  for (let f = 0; f < START_FRAME; f++) sim0.step(car0, ReplayRecorder.getControlsAtFrame(toggles, f), 1);
+  const baseSnap = sim0.snapshot();
+
+  const workers = [];
+  await Promise.all(Array.from({ length: N_PROCS }, () => new Promise((resolve) => {
+    const w = fork(__filename, process.argv.slice(2), { env: { ...process.env, MP_WORKER: "1" } });
+    w.once("message", (m) => { if (m.type === "ready") resolve(); });
+    workers.push(w);
+  })));
+
+  console.log(`=== S3 GLOBAL BEAM SEARCH (K=${BEAM_W}, ${N_STEPS}x${CHUNK_MS}ms) + PURE-PURSUIT ROLLOUT (${N_PROCS} procs) ===`);
+  const t0 = Date.now();
+  let beam = [[]];
+
+  for (let step = 0; step < N_STEPS; step++) {
+    const fNow = START_FRAME + step * CHUNK_MS;
+    // Allow braking ONLY in entry window (9150..10350) -> ZERO mid-turn brakes!
+    const allowedActs = fNow < 10350 ? [0, 1, 2, 3, 4, 5, 6, 7] : [0, 1, 2, 3, 4];
+    const cands = [];
+    for (const seq of beam) {
+      for (const a of allowedActs) cands.push([...seq, a]);
+    }
+
+    const batches = Array.from({ length: N_PROCS }, () => []);
+    cands.forEach((c, i) => batches[i % N_PROCS].push(c));
+
+    const results = [];
+    await Promise.all(workers.map((w, wi) => new Promise((resolve) => {
+      if (batches[wi].length === 0) return resolve();
+      w.once("message", (m) => { results.push(...m.out); resolve(); });
+      w.send({ type: "expand", seqs: batches[wi] });
+    })));
+
+    // Diverse spatial bucketing by (x, z) so we keep BOTH wide outer-curb AND tight lines!
+    results.sort((a, b) => b.score - a.score);
+    const nextBeam = [];
+    const seen = new Set();
+    for (const r of results) {
+      const key = `${Math.round(r.x / 3)}_${Math.round(r.z / 3)}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        nextBeam.push(r.seq);
+        if (nextBeam.length >= BEAM_W) break;
+      }
+    }
+    beam = nextBeam;
+    const top = results[0];
+    if (step % 4 === 3 || step === N_STEPS - 1) {
+      console.log(`[step ${step + 1}/${N_STEPS} f=${fNow + CHUNK_MS} | ${((Date.now()-t0)/1000).toFixed(1)}s] cands=${cands.length} valid=${results.length} kept=${beam.length} | top: s=${top?.s.toFixed(1)} v=${top?.v.toFixed(1)} pos=(${top?.x.toFixed(1)},${top?.z.toFixed(1)})`);
+    }
+    if (beam.length === 0) break;
+  }
+
+  console.log(`\n=== ROLLING OUT PURE-PURSUIT + JUMP-2 AIM ON ${beam.length} ZERO-MID-BRAKE SURVIVORS ===`);
+  const rBatches = Array.from({ length: N_PROCS }, () => []);
+  beam.forEach((s, i) => rBatches[i % N_PROCS].push(s));
+  const rolled = [];
+  await Promise.all(workers.map((w, wi) => new Promise((resolve) => {
+    if (rBatches[wi].length === 0) return resolve();
+    w.once("message", (m) => { rolled.push(...m.out); resolve(); });
+    w.send({ type: "rollout", seqs: rBatches[wi] });
+  })));
+
+  rolled.sort((a, b) => a.effCP2 - b.effCP2);
+  console.log(`TOTAL VALID ZERO-MID-BRAKE JUMP-2 LAUNCHES: ${rolled.length}/${beam.length} (in ${((Date.now()-t0)/1000).toFixed(1)}s)`);
+
+  for (let i = 0; i < Math.min(8, rolled.length); i++) {
+    const r = rolled[i];
+    console.log(`  #${i+1}: effCP2=${r.effCP2.toFixed(1)} | CP1=${(r.cp1F/1000).toFixed(3)}s CP2=${(r.cp2F/1000).toFixed(3)}s@${r.cp2V.toFixed(1)} | Lip=${(r.launchF/1000).toFixed(3)}s@${r.launchV.toFixed(1)} projX=${r.projX.toFixed(1)} | leftZ=${r.minZLeft.toFixed(1)} exitV=${r.exitV.toFixed(1)} kp=${r.kp} zSw=${r.zSw}`);
+    if (i < 3) {
+      const rec = new ReplayRecorder();
+      sim0.resetCar(car0);
+      for (let f = 0; f < START_FRAME; f++) {
+        const c = ReplayRecorder.getControlsAtFrame(toggles, f);
+        sim0.step(car0, c, 1); rec.recordFrame(c);
+      }
+      const { lastState } = replayActions(sim0, car0, baseSnap, r.seq, rec);
+      rolloutPurePursuit(sim0, car0, START_FRAME + r.seq.length * CHUNK_MS, lastState.position, r.kp, r.zSw, rec);
+      const str = rec.serialize() + "\n";
+      fs.writeFileSync(path.join(OUT_DIR, `beam_top${i+1}_eff${Math.round(r.effCP2)}_cp2_${(r.cp2F/1000).toFixed(3)}s.replay`), str);
+      if (i === 0) fs.writeFileSync(path.join(OUT_DIR, "best_beam_pp.replay"), str);
+    }
+  }
+
+  for (const w of workers) w.send({ type: "stop" });
+}
