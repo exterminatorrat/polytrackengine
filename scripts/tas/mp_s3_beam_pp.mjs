@@ -21,9 +21,19 @@ const BEAM_W = Number(process.argv[4] || 80);
 const TAG = process.argv[5] || "beam_pp_r1";
 const OUT_DIR = path.join(REPO, "runs/beam_s3_pp", TAG);
 
-const START_FRAME = 9150;
+const START_FRAME = 9250;
 const CHUNK_MS = 150;
-const N_STEPS = 36; // 9150 -> 14550 (5.40s: entire CP1 entry + banked U-turn + wide-sweep straight shot to B/CP2!)
+const N_STEPS = 30; // 10050 -> 14550 (4.50s: Bank -> A -> B -> CP2!)
+const ENTRY_END = 10050;
+
+// 12 clean entry-brake prefixes (brkStart..brkEnd SD, then WD up to f=10050)
+// Eliminates unbraked 350 km/h wall-slammers while exploring early/late/short/long entry brakes!
+const ENTRY_PREFIXES = [];
+for (const bs of [9280, 9340, 9382]) {
+  for (const be of [9840, 9910, 9969, 10030]) {
+    ENTRY_PREFIXES.push({ bs, be });
+  }
+}
 
 // Clean 1000Hz PWM macro-actions: [steerDuty, downBool]
 const ACTIONS = [
@@ -39,11 +49,11 @@ const ACTIONS = [
   { name: "SD50", steer:  0.50, down: true  }, // 9
 ];
 
-// Full S3 centerline arc-progress waypoints (CP1 -> Bank -> A=(-205.8,-144.6) -> B=(-108.9,-97.6) -> CP2 -> Lip)
+// Exact road centerline sampled from verified S3 trajectories (CP1 -> Bank -> Exit -> B -> CP2 -> Lip)
 const ARC_PTS = [
-  [-178, -2.6], [-212, -14], [-235, -35], [-245, -62],
-  [-245, -90],  [-234, -115], [-218, -135], [-205.8, -144.6],
-  [-165, -132], [-130, -115], [-108.9, -97.6], [-100.5, -82.0], [-100.5, -25.0]
+  [-177.8, -2.6], [-216.3, -12.5], [-235.1, -31.0], [-245.3, -54.8],
+  [-243.1, -81.9], [-231.3, -108.7], [-213.9, -126.5], [-195.0, -141.0],
+  [-156.5, -140.0], [-126.6, -122.7], [-108.9, -97.6], [-100.5, -82.0], [-100.5, -25.0]
 ];
 
 function arcProgress(x, z) {
@@ -62,14 +72,31 @@ function arcProgress(x, z) {
   return { s: bestS, latErr: bestDist };
 }
 
-function replayActions(sim, carId, baseSnap, actSeq, rec = null) {
+function replayActions(sim, carId, baseSnap, item, rec = null) {
   sim.restore(baseSnap);
+  const { pIdx, seq } = item;
+  const { bs, be } = ENTRY_PREFIXES[pIdx];
   let accS = 0, minY = 999, prevX = -152, prevZ = -2.6;
   let lastState = null, cp1F = -1;
-  for (let step = 0; step < actSeq.length; step++) {
-    const a = ACTIONS[actSeq[step]];
+
+  // Replay clean entry prefix START_FRAME..ENTRY_END (9250..10050)
+  for (let f = START_FRAME; f < ENTRY_END; f++) {
+    let c;
+    if (f < bs) c = { up: true, down: false, left: false, right: false };
+    else if (f < be) c = { up: false, down: true, left: false, right: true };
+    else c = { up: true, down: false, left: false, right: true };
+    const s = sim.step(carId, c, 1);
+    if (rec) rec.recordFrame(c);
+    if (s.position.y < minY) minY = s.position.y;
+    if (cp1F < 0 && s.nextCheckpointIndex >= 2) cp1F = f + 1;
+    prevX = s.position.x; prevZ = s.position.z;
+    lastState = s;
+  }
+
+  for (let step = 0; step < seq.length; step++) {
+    const a = ACTIONS[seq[step]];
     for (let k = 0; k < CHUNK_MS; k++) {
-      const f = START_FRAME + step * CHUNK_MS + k;
+      const f = ENTRY_END + step * CHUNK_MS + k;
       accS += a.steer;
       let left = false, right = false;
       if (accS >= 0.5) { right = true; accS -= 1; }
@@ -145,35 +172,34 @@ if (process.env.MP_WORKER === "1") {
   process.on("message", (msg) => {
     if (msg.type === "expand") {
       const out = [];
-      for (const seq of msg.seqs) {
-        const { lastState, minY, cp1F } = replayActions(sim, carId, baseSnap, seq);
-        if (!lastState || minY < 0.22 || lastState.speedKmh < 120) continue;
+      for (const item of msg.seqs) {
+        const { lastState, minY, cp1F } = replayActions(sim, carId, baseSnap, item);
+        if (!lastState || minY < 0.22 || lastState.speedKmh < 140) continue;
         const p = lastState.position;
-        const fEnd = START_FRAME + seq.length * CHUNK_MS;
-        // Stay ON the elevated banked U-turn road (y >= 9.5 after climb), NEVER fly off into the grass (y=0.3)!
+        const fEnd = ENTRY_END + item.seq.length * CHUNK_MS;
         if (fEnd >= 10200 && p.y < 9.5) continue;
-        if (p.x < -256 || p.z < -149) continue;
+        if (p.x < -250 || p.z < -149) continue;
         const { s, latErr } = arcProgress(p.x, p.z);
-        if (latErr > 18) continue;
-        // Score: maximize arc distance + moderate speed bonus (speed bucketing preserves braking paths!)
-        const score = s + lastState.speedKmh * 0.25 - latErr * 0.5;
-        out.push({ seq, score, s, v: lastState.speedKmh, x: p.x, z: p.z, y: p.y, cp1F });
+        if (latErr > 26) continue;
+        // Favor shortest-arc progress + moderate speed
+        const score = s + lastState.speedKmh * 0.14 - latErr * 0.25;
+        out.push({ item, score, s, v: lastState.speedKmh, x: p.x, z: p.z, y: p.y, cp1F });
       }
       process.send({ type: "expanded", out });
     } else if (msg.type === "rollout") {
       const out = [];
-      for (const seq of msg.seqs) {
-        const { lastState, minY, cp1F } = replayActions(sim, carId, baseSnap, seq);
+      for (const item of msg.seqs) {
+        const { lastState, minY, cp1F } = replayActions(sim, carId, baseSnap, item);
         if (!lastState || minY < 0.22) continue;
         const snapEnd = sim.snapshot();
-        const startF = START_FRAME + seq.length * CHUNK_MS;
+        const startF = ENTRY_END + item.seq.length * CHUNK_MS;
         let best = null;
         for (const kp of [2.2, 2.8, 3.6]) {
-          for (const zSw of [-82, -70, -58]) {
+          for (const zSw of [-85, -72, -60]) {
             sim.restore(snapEnd);
             const r = rolloutPurePursuit(sim, carId, startF, lastState.position, kp, zSw);
             if (r.launchF > 0 && (!best || r.effCP2 < best.effCP2)) {
-              best = { ...r, kp, zSw, seq, cp1F, exitV: lastState.speedKmh, exitZ: lastState.position.z };
+              best = { ...r, kp, zSw, item, cp1F, exitV: lastState.speedKmh, exitZ: lastState.position.z };
             }
           }
         }
@@ -201,19 +227,16 @@ if (process.env.MP_WORKER === "1") {
     workers.push(w);
   })));
 
-  console.log(`=== S3 GLOBAL BEAM SEARCH (K=${BEAM_W}, ${N_STEPS}x${CHUNK_MS}ms) + PURE-PURSUIT ROLLOUT (${N_PROCS} procs) ===`);
+  console.log(`=== S3 GLOBAL BEAM SEARCH (12 entry prefixes, K=${BEAM_W}, ${N_STEPS}x${CHUNK_MS}ms) + PURE-PURSUIT ROLLOUT (${N_PROCS} procs) ===`);
   const t0 = Date.now();
-  let beam = [[]];
+  let beam = ENTRY_PREFIXES.map((_, pIdx) => ({ pIdx, seq: [] }));
 
   for (let step = 0; step < N_STEPS; step++) {
-    const fNow = START_FRAME + step * CHUNK_MS;
-    // Phase-appropriate action sets: entry brake (9150..10350), bank (10350..12600), micro-PWM straight shot (12600..14550)
-    const allowedActs = fNow < 10350
-      ? [0, 3, 4, 5, 6, 7, 8, 9]
-      : (fNow < 12600 ? [0, 3, 4, 5, 6, 8] : [0, 1, 2, 3, 4, 5, 6]);
+    const fNow = ENTRY_END + step * CHUNK_MS;
+    const allowedActs = fNow < 12600 ? [0, 3, 4, 5, 6, 8] : [0, 1, 2, 3, 4, 5, 6];
     const cands = [];
-    for (const seq of beam) {
-      for (const a of allowedActs) cands.push([...seq, a]);
+    for (const item of beam) {
+      for (const a of allowedActs) cands.push({ pIdx: item.pIdx, seq: [...item.seq, a] });
     }
 
     const batches = Array.from({ length: N_PROCS }, () => []);
@@ -226,7 +249,6 @@ if (process.env.MP_WORKER === "1") {
       w.send({ type: "expand", seqs: batches[wi] });
     })));
 
-    // Diverse (x, z, speed) bucketing so braking AND fast lines BOTH survive!
     results.sort((a, b) => b.score - a.score);
     const nextBeam = [];
     const seen = new Set();
@@ -234,7 +256,7 @@ if (process.env.MP_WORKER === "1") {
       const key = `${Math.round(r.x / 3)}_${Math.round(r.z / 3)}_${Math.round(r.v / 18)}`;
       if (!seen.has(key)) {
         seen.add(key);
-        nextBeam.push(r.seq);
+        nextBeam.push(r.item);
         if (nextBeam.length >= BEAM_W) break;
       }
     }
@@ -246,7 +268,7 @@ if (process.env.MP_WORKER === "1") {
     if (beam.length === 0) break;
   }
 
-  console.log(`\n=== ROLLING OUT PURE-PURSUIT + JUMP-2 AIM ON ${beam.length} ZERO-MID-BRAKE SURVIVORS ===`);
+  console.log(`\n=== ROLLING OUT PURE-PURSUIT + JUMP-2 AIM ON ${beam.length} SURVIVORS ===`);
   const rBatches = Array.from({ length: N_PROCS }, () => []);
   beam.forEach((s, i) => rBatches[i % N_PROCS].push(s));
   const rolled = [];
@@ -257,11 +279,12 @@ if (process.env.MP_WORKER === "1") {
   })));
 
   rolled.sort((a, b) => a.effCP2 - b.effCP2);
-  console.log(`TOTAL VALID ZERO-MID-BRAKE JUMP-2 LAUNCHES: ${rolled.length}/${beam.length} (in ${((Date.now()-t0)/1000).toFixed(1)}s)`);
+  console.log(`TOTAL VALID JUMP-2 LAUNCHES: ${rolled.length}/${beam.length} (in ${((Date.now()-t0)/1000).toFixed(1)}s)`);
 
   for (let i = 0; i < Math.min(8, rolled.length); i++) {
     const r = rolled[i];
-    console.log(`  #${i+1}: effCP2=${r.effCP2.toFixed(1)} | CP1=${(r.cp1F/1000).toFixed(3)}s CP2=${(r.cp2F/1000).toFixed(3)}s@${r.cp2V.toFixed(1)} | Lip=${(r.launchF/1000).toFixed(3)}s@${r.launchV.toFixed(1)} projX=${r.projX.toFixed(1)} | leftZ=${r.minZLeft.toFixed(1)} exitV=${r.exitV.toFixed(1)} kp=${r.kp} zSw=${r.zSw}`);
+    const p = ENTRY_PREFIXES[r.item.pIdx];
+    console.log(`  #${i+1}: effCP2=${r.effCP2.toFixed(1)} | brk=${p.bs}..${p.be} CP1=${(r.cp1F/1000).toFixed(3)}s CP2=${(r.cp2F/1000).toFixed(3)}s@${r.cp2V.toFixed(1)} | Lip=${(r.launchF/1000).toFixed(3)}s@${r.launchV.toFixed(1)} projX=${r.projX.toFixed(1)} | leftZ=${r.minZLeft.toFixed(1)} exitV=${r.exitV.toFixed(1)} kp=${r.kp} zSw=${r.zSw}`);
     if (i < 3) {
       const rec = new ReplayRecorder();
       sim0.resetCar(car0);
@@ -269,8 +292,8 @@ if (process.env.MP_WORKER === "1") {
         const c = ReplayRecorder.getControlsAtFrame(toggles, f);
         sim0.step(car0, c, 1); rec.recordFrame(c);
       }
-      const { lastState } = replayActions(sim0, car0, baseSnap, r.seq, rec);
-      rolloutPurePursuit(sim0, car0, START_FRAME + r.seq.length * CHUNK_MS, lastState.position, r.kp, r.zSw, rec);
+      const { lastState } = replayActions(sim0, car0, baseSnap, r.item, rec);
+      rolloutPurePursuit(sim0, car0, ENTRY_END + r.item.seq.length * CHUNK_MS, lastState.position, r.kp, r.zSw, rec);
       const str = rec.serialize() + "\n";
       fs.writeFileSync(path.join(OUT_DIR, `beam_top${i+1}_eff${Math.round(r.effCP2)}_cp2_${(r.cp2F/1000).toFixed(3)}s.replay`), str);
       if (i === 0) fs.writeFileSync(path.join(OUT_DIR, "best_beam_pp.replay"), str);
