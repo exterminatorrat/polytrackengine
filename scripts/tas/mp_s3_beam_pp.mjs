@@ -23,14 +23,12 @@ const OUT_DIR = path.join(REPO, "runs/beam_s3_pp", TAG);
 
 const START_FRAME = 9250;
 const CHUNK_MS = 150;
-const N_STEPS = 30; // 10050 -> 14550 (4.50s: Bank -> A -> B -> CP2!)
+const N_STEPS = 22; // 10050 -> 13350 (roll out Pure-Pursuit at steps 18, 20, 22 right at A=(-205.8,-144.6)!)
 const ENTRY_END = 10050;
 
-// 12 clean entry-brake prefixes (brkStart..brkEnd SD, then WD up to f=10050)
-// Eliminates unbraked 350 km/h wall-slammers while exploring early/late/short/long entry brakes!
 const ENTRY_PREFIXES = [];
 for (const bs of [9280, 9340, 9382]) {
-  for (const be of [9840, 9910, 9969, 10030]) {
+  for (const be of [9850, 9910, 9969, 10030, 10100]) {
     ENTRY_PREFIXES.push({ bs, be });
   }
 }
@@ -72,17 +70,17 @@ function arcProgress(x, z) {
   return { s: bestS, latErr: bestDist };
 }
 
-function replayActions(sim, carId, baseSnap, item, rec = null) {
+function replayActions(sim, carId, baseSnap, toggles, item, rec = null) {
   sim.restore(baseSnap);
   const { pIdx, seq } = item;
   const { bs, be } = ENTRY_PREFIXES[pIdx];
   let accS = 0, minY = 999, prevX = -152, prevZ = -2.6;
   let lastState = null, cp1F = -1;
 
-  // Replay clean entry prefix START_FRAME..ENTRY_END (9250..10050)
+  // Replay exact seed up to bs, then SD brake bs..be, then WD up to ENTRY_END (10050)
   for (let f = START_FRAME; f < ENTRY_END; f++) {
     let c;
-    if (f < bs) c = { up: true, down: false, left: false, right: false };
+    if (f < bs) c = ReplayRecorder.getControlsAtFrame(toggles, f);
     else if (f < be) c = { up: false, down: true, left: false, right: true };
     else c = { up: true, down: false, left: false, right: true };
     const s = sim.step(carId, c, 1);
@@ -173,12 +171,12 @@ if (process.env.MP_WORKER === "1") {
     if (msg.type === "expand") {
       const out = [];
       for (const item of msg.seqs) {
-        const { lastState, minY, cp1F } = replayActions(sim, carId, baseSnap, item);
+        const { lastState, minY, cp1F } = replayActions(sim, carId, baseSnap, toggles, item);
         if (!lastState || minY < 0.22 || lastState.speedKmh < 140) continue;
         const p = lastState.position;
         const fEnd = ENTRY_END + item.seq.length * CHUNK_MS;
         if (fEnd >= 10200 && p.y < 9.5) continue;
-        if (p.x < -250 || p.z < -149) continue;
+        if (p.x < -253 || p.z < -149) continue;
         const { s, latErr } = arcProgress(p.x, p.z);
         if (latErr > 26) continue;
         // Favor shortest-arc progress + moderate speed
@@ -189,7 +187,7 @@ if (process.env.MP_WORKER === "1") {
     } else if (msg.type === "rollout") {
       const out = [];
       for (const item of msg.seqs) {
-        const { lastState, minY, cp1F } = replayActions(sim, carId, baseSnap, item);
+        const { lastState, minY, cp1F } = replayActions(sim, carId, baseSnap, toggles, item);
         if (!lastState || minY < 0.22) continue;
         const snapEnd = sim.snapshot();
         const startF = ENTRY_END + item.seq.length * CHUNK_MS;
@@ -230,6 +228,7 @@ if (process.env.MP_WORKER === "1") {
   console.log(`=== S3 GLOBAL BEAM SEARCH (12 entry prefixes, K=${BEAM_W}, ${N_STEPS}x${CHUNK_MS}ms) + PURE-PURSUIT ROLLOUT (${N_PROCS} procs) ===`);
   const t0 = Date.now();
   let beam = ENTRY_PREFIXES.map((_, pIdx) => ({ pIdx, seq: [] }));
+  const rolloutPool = [];
 
   for (let step = 0; step < N_STEPS; step++) {
     const fNow = ENTRY_END + step * CHUNK_MS;
@@ -261,6 +260,7 @@ if (process.env.MP_WORKER === "1") {
       }
     }
     beam = nextBeam;
+    if (step === 17 || step === 19 || step === 21) rolloutPool.push(...beam);
     const top = results[0];
     if (step % 4 === 3 || step === N_STEPS - 1) {
       console.log(`[step ${step + 1}/${N_STEPS} f=${fNow + CHUNK_MS} | ${((Date.now()-t0)/1000).toFixed(1)}s] cands=${cands.length} valid=${results.length} kept=${beam.length} | top: s=${top?.s.toFixed(1)} v=${top?.v.toFixed(1)} pos=(${top?.x.toFixed(1)},${top?.z.toFixed(1)})`);
@@ -268,9 +268,9 @@ if (process.env.MP_WORKER === "1") {
     if (beam.length === 0) break;
   }
 
-  console.log(`\n=== ROLLING OUT PURE-PURSUIT + JUMP-2 AIM ON ${beam.length} SURVIVORS ===`);
+  console.log(`\n=== ROLLING OUT PURE-PURSUIT + JUMP-2 AIM ON ${rolloutPool.length} EXIT-A SURVIVORS ===`);
   const rBatches = Array.from({ length: N_PROCS }, () => []);
-  beam.forEach((s, i) => rBatches[i % N_PROCS].push(s));
+  rolloutPool.forEach((s, i) => rBatches[i % N_PROCS].push(s));
   const rolled = [];
   await Promise.all(workers.map((w, wi) => new Promise((resolve) => {
     if (rBatches[wi].length === 0) return resolve();
@@ -292,7 +292,7 @@ if (process.env.MP_WORKER === "1") {
         const c = ReplayRecorder.getControlsAtFrame(toggles, f);
         sim0.step(car0, c, 1); rec.recordFrame(c);
       }
-      const { lastState } = replayActions(sim0, car0, baseSnap, r.item, rec);
+      const { lastState } = replayActions(sim0, car0, baseSnap, toggles, r.item, rec);
       rolloutPurePursuit(sim0, car0, ENTRY_END + r.item.seq.length * CHUNK_MS, lastState.position, r.kp, r.zSw, rec);
       const str = rec.serialize() + "\n";
       fs.writeFileSync(path.join(OUT_DIR, `beam_top${i+1}_eff${Math.round(r.effCP2)}_cp2_${(r.cp2F/1000).toFixed(3)}s.replay`), str);
