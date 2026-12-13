@@ -30,6 +30,8 @@ On top of the headless kernel, the repository implements a full autonomous racin
 
 ### Summer 1 Benchmarks
 
+<img width="1440" height="819" alt="Screenshot 2026-12-13 at 04 32 57" src="https://github.com/user-attachments/assets/4ec2043a-be4c-4d66-a7f1-022191f33f25" />
+
 | Milestone | Split / Time | Key Technique | Artifact |
 | :--- | :---: | :--- | :--- |
 | **Full Lap PB** | **`21.904s`** (`308.8 km/h` finish, `343.6 km/h` peak) | ΣΔ-PWM Final Deck + Pure-Pursuit Exit-A rollout (`-219 ms` vs human RTA WR) | [`replays/summer1_wr_21.904s.replay`](replays/summer1_wr_21.904s.replay) |
