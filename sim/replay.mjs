@@ -6,7 +6,10 @@ function encodeToggleArray(frames) {
   buf[1] = (frames.length >>> 8) & 255;
   buf[2] = (frames.length >>> 16) & 255;
   for (let i = 0; i < frames.length; i++) {
-    const f = frames[i];
+    // PolyTrack stores each toggle frame as a delta from the previous one and accumulates on read
+    // (simulation_worker.bundle.js: recordFrame/deserialize). Absolute frames here are silently
+    // misinterpreted by the real game, so every replay must be written in this form.
+    const f = i === 0 ? frames[i] : frames[i] - frames[i - 1];
     const off = 3 + 3 * i;
     buf[off] = f & 255;
     buf[off + 1] = (f >>> 8) & 255;
@@ -23,7 +26,8 @@ function decodeToggleArray(buf, offset) {
   const frames = new Array(len);
   for (let i = 0; i < len; i++) {
     const off = offset + 3 + 3 * i;
-    frames[i] = buf[off] | (buf[off + 1] << 8) | (buf[off + 2] << 16);
+    const delta = buf[off] | (buf[off + 1] << 8) | (buf[off + 2] << 16);
+    frames[i] = i === 0 ? delta : frames[i - 1] + delta;
   }
   return { frames, nextOffset };
 }
