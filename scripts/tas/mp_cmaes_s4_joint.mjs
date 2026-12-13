@@ -23,7 +23,13 @@ const OUT_DIR = path.join(REPO, "runs/cmaes_s4_joint", OUT_TAG);
 
 const START_F = 14550;
 const K_DECK = 28;
-const N_DIM = 6 + K_DECK; // 6 Jump-2 timing deltas (scaled by 200ms) + 28 Final Deck residual PWM knots
+// K_PRE adds residual 1000Hz steer knots over [PRE_F, lip). The Final Deck time is dominated by the
+// lateral aim (projX) and lip speed set before the jump, which the ramped/air/deck variables cannot
+// reach; those knots give the search the degrees of freedom that actually determine the landing.
+const K_PRE = Math.max(0, Number(process.env.K_PRE || 0));
+const PRE_F = Math.max(START_F, Number(process.env.PRE_F || START_F));
+const DECK_OFF = 6 + K_PRE;
+const N_DIM = 6 + K_PRE + K_DECK; // 6 Jump-2 timing deltas + K_PRE lip-approach knots + K_DECK deck knots
 
 // Detect seed's exact Jump-2 transition frames automatically so p=0 reproduces seed bit-for-bit!
 function detectJump2Base(seedT) {
@@ -72,6 +78,7 @@ function evalJointS4(sim, carId, baseSnap, seedT, j2, vec, cutoffF = 22200, reco
   const tWSA = Math.max(tWSD_end, Math.round(j2.tWSA + vec[4] * scaleT));
   const tDeck = Math.max(tWSA + 200, Math.round(j2.tDeck + vec[5] * scaleT));
   const useCustomWD = Math.abs(vec[0]) > 1e-6;
+  const preSpan = Math.max(200, tWS - PRE_F);
 
   let errS = 0;
   let finF = -1, finV = 0, finZ = 0, minY = 999, minX = 999;
@@ -88,6 +95,20 @@ function evalJointS4(sim, carId, baseSnap, seedT, j2, vec, cutoffF = 22200, reco
       } else {
         c = ReplayRecorder.getControlsAtFrame(seedT, f);
       }
+      if (K_PRE > 0 && f >= PRE_F && !c.right && !c.left) {
+        const pos = Math.min(K_PRE - 1, Math.max(0, ((f - PRE_F) / preSpan) * (K_PRE - 1)));
+        const i0 = Math.floor(pos), i1 = Math.min(K_PRE - 1, i0 + 1), fr = pos - i0;
+        const u = vec[6 + i0] * (1 - fr) + vec[6 + i1] * fr;
+        let dir = 0;
+        if (u >= 0.999) { dir = 1; errS = 0; }
+        else if (u <= -0.999) { dir = -1; errS = 0; }
+        else if (Math.abs(u) >= 1e-6) {
+          errS += u;
+          if (errS >= 0.5) { dir = 1; errS -= 1.0; }
+          else if (errS <= -0.5) { dir = -1; errS += 1.0; }
+        }
+        if (dir !== 0) c = { ...c, right: dir === 1, left: dir === -1 };
+      }
     } else if (f < tWSD) {
       c = { up: true, down: true, right: false, left: false, reset: false };
     } else if (f < tWSD_end) {
@@ -101,7 +122,7 @@ function evalJointS4(sim, carId, baseSnap, seedT, j2, vec, cutoffF = 22200, reco
       const baseS = dt < j2.baseDeckSteer.length ? j2.baseDeckSteer[dt] : 0;
       const pos = Math.min(K_DECK - 1, Math.max(0, (dt / deckSpan) * (K_DECK - 1)));
       const i0 = Math.floor(pos), i1 = Math.min(K_DECK - 1, i0 + 1), fr = pos - i0;
-      const du = vec[6 + i0] * (1 - fr) + vec[6 + i1] * fr;
+      const du = vec[DECK_OFF + i0] * (1 - fr) + vec[DECK_OFF + i1] * fr;
       const u = Math.max(-1, Math.min(1, baseS + du));
       let dir = 0;
       if (u >= 0.999) { dir = 1; errS = 0; }
@@ -226,7 +247,7 @@ if (process.env.S4J_WORKER === "1") {
   let C = Array.from({ length: N }, (_, i) => { const r = new Array(N).fill(0); r[i] = 1; return r; });
   let { B, D } = jacobiEigen(C);
 
-  console.log(`=== Joint Jump-2 + Final Deck 1000Hz CMA-ES (${N_PROCS} procs) | N=${N} (6j2+${K_DECK}deck) | lambda=${lambda} ===`);
+  console.log(`=== Joint Jump-2 + Final Deck 1000Hz CMA-ES (${N_PROCS} procs) | N=${N} (6j2+${K_PRE}pre+${K_DECK}deck) | lambda=${lambda} ===`);
   console.log(`  Seed=${path.basename(SEED_PATH)} | BaseJ2=[WD=${j2.tWD}, WS=${j2.tWS}, WSD=${j2.tWSD}+${j2.tWSD_dur}, WSA=${j2.tWSA}, Deck=${j2.tDeck}]`);
   console.log(`  Baseline: fin=${baseRes.finF > 0 ? (baseRes.finF/1000).toFixed(3) + "s@" + baseRes.finV.toFixed(1) : "DNF"} | x176=${baseRes.x176.toFixed(1)} v176=${baseRes.v176.toFixed(1)}`);
 

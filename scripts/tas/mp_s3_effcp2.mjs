@@ -24,9 +24,34 @@ const OUT_TAG = process.argv[6] || "effcp2";
 const OUT_DIR = path.join(REPO, "runs/mp_s3_effcp2", OUT_TAG);
 const MAX_LAUNCH_F = 16000;
 
+// FULL_LAP=1 scores candidates by their real finish frame with the seed's Jump-2 + Final Deck tail
+// held fixed, instead of the effCP2 proxy. This is what couples CP2 exit speed to deck air time:
+// the proxy cannot see that 4 km/h at CP3 is worth ~90ms in the 45%-airborne final section.
+const FULL_LAP = process.env.FULL_LAP === "1";
+// PERTURB=N adds N extra evaluations of the same candidate with jittered segment boundaries and
+// breeds on the worst case, so surviving lines are transferable across boundary states.
+const PERTURB = Math.max(0, Number(process.env.PERTURB || 0));
+const PERTURB_AMP = Number(process.env.PERTURB_AMP || 0.12);
+const MAX_LAP_F = 24000;
+
 const VALID_MASKS = [1, 3, 9, 5, 7, 13, 0, 2, 8, 4, 6];
 function ctrlToMask(c) { return (c.up ? 1 : 0) | (c.right ? 2 : 0) | (c.down ? 4 : 0) | (c.left ? 8 : 0); }
 function maskToCtrl(m) { return { up: !!(m & 1), right: !!(m & 2), down: !!(m & 4), left: !!(m & 8), reset: false }; }
+
+// Score a candidate, then (PERTURB=N) re-score it under N jittered timings and keep the worst.
+// Robust lines survive boundary-state error, which is what makes block splicing possible at all.
+function evalCandidate(sim, carId, baseSnap, startPos, startF, segs, seedToggles, rng) {
+  const base = evalEffCP2(sim, carId, baseSnap, startPos, startF, segs, null, seedToggles);
+  if (PERTURB <= 0 || base.effCP2 >= 99999) return base;
+  let worst = base.finF > 0 ? base.finF : 99999;
+  for (let i = 0; i < PERTURB; i++) {
+    const jittered = jitterSegs(segs, rng, PERTURB_AMP);
+    const r = evalEffCP2(sim, carId, baseSnap, startPos, startF, jittered, null, seedToggles);
+    const f = r.effCP2 >= 99999 ? 99999 : r.finF;
+    if (f > worst) worst = f;
+  }
+  return { ...base, effCP2: worst };
+}
 
 function extractS3Segs(sim, carId, seedToggles, openerToggles, startF) {
   sim.resetCar(carId);
@@ -62,17 +87,19 @@ function extractS3Segs(sim, carId, seedToggles, openerToggles, startF) {
   return { segs, startPos, baseSnap };
 }
 
-function evalEffCP2(sim, carId, baseSnap, startPos, startF, segs, recordRec = null) {
+function evalEffCP2(sim, carId, baseSnap, startPos, startF, segs, recordRec = null, seedToggles = null) {
   sim.restore(baseSnap);
   let si = 0, arc = 0, px = startPos.x, py = startPos.y, pz = startPos.z;
   let cp1F = -1, cp2F = -1, cp2V = 0, cp2X = 0;
   let launchF = -1, launchV = 0, launchX = 0, launchVx = 0;
   let minZLeft = 0, minY = 999;
+  let endF = -1;
+  let finF = -1, finV = 0;
 
   for (let f = startF; f < MAX_LAUNCH_F; f++) {
     while (si < segs.length - 1 && arc >= segs[si].dEnd) si++;
     const c = maskToCtrl(segs[si].mask);
-    const s = sim.step(carId, c, 1, MAX_LAUNCH_F);
+    const s = sim.step(carId, c, 1, MAX_LAP_F);
     if (recordRec) recordRec.recordFrame(c);
     const { x, y, z } = s.position;
     const vx = (x - px) * 1000;
@@ -80,7 +107,7 @@ function evalEffCP2(sim, carId, baseSnap, startPos, startF, segs, recordRec = nu
     px = x; py = y; pz = z;
 
     if (y < minY) minY = y;
-    if (y < 0.22 || y > 55 || x < -335 || z < -165) break;
+    if (y < 0.22 || y > 55 || x < -335 || z < -165) { endF = -f - 1; break; }
     if (cp1F === -1 && s.nextCheckpointIndex >= 2) cp1F = f + 1;
     if (cp1F > 0 && x >= -215 && x <= -160 && y < 12.5 && z < minZLeft) minZLeft = z;
     if (cp2F === -1 && s.nextCheckpointIndex >= 3) { cp2F = f + 1; cp2V = s.speedKmh; cp2X = x; }
@@ -91,7 +118,19 @@ function evalEffCP2(sim, carId, baseSnap, startPos, startF, segs, recordRec = nu
         launchX = x;
         launchVx = vx;
       }
+      endF = f + 1;
       break;
+    }
+  }
+
+  // FULL_LAP: ride the seed's Jump-2 + Final Deck from the lip to the finish line.
+  if (FULL_LAP && seedToggles && endF > 0) {
+    for (let f = endF; f < MAX_LAP_F; f++) {
+      const c = ReplayRecorder.getControlsAtFrame(seedToggles, f);
+      const s = sim.step(carId, c, 1, MAX_LAP_F);
+      if (recordRec) recordRec.recordFrame(c);
+      if (s.position.y < minY) minY = s.position.y;
+      if (s.hasFinished) { finF = f + 1; finV = s.speedKmh; break; }
     }
   }
 
@@ -100,10 +139,23 @@ function evalEffCP2(sim, carId, baseSnap, startPos, startF, segs, recordRec = nu
   const wallPen = process.env.WALL_HUG === "1" ? Math.max(0, minZLeft - (-144.4)) * 5.0 : 0;
   const projX = launchX + 3.5 * launchVx;
   const aimPen = process.env.AIM_LEFT === "1" ? (Math.max(-155.5, projX) - (-150.0)) * 7.5 : 0;
-  const effCP2 = (launchF > 0 && launchV >= 245.0 && minY >= 0.22)
+  const proxyFit = (launchF > 0 && launchV >= 245.0 && minY >= 0.22)
     ? cp2F + 7184.0 - (cp2V - 248.0) * 6.0 - (launchV - 267.0) * 3.5 + wallPen + aimPen
     : 99999;
-  return { cp1F, cp2F, cp2V, cp2X, launchF, launchV, launchX, launchVx, projX, minZLeft, minY, effCP2 };
+  const effCP2 = FULL_LAP ? (finF > 0 && minY >= 0.22 ? finF : 99999) : proxyFit;
+  return { cp1F, cp2F, cp2V, cp2X, launchF, launchV, launchX, launchVx, projX, minZLeft, minY, finF, finV, effCP2 };
+}
+
+function jitterSegs(segs, rng, amp) {
+  const out = segs.map((s) => ({ ...s }));
+  const n = Math.max(1, Math.min(4, Math.max(1, out.length - 2)));
+  for (let k = 0; k < n; k++) {
+    const i = Math.floor(rng() * (out.length - 1));
+    const lo = i === 0 ? 0.5 : out[i - 1].dEnd + 0.08;
+    const hi = out[i + 1] ? out[i + 1].dEnd - 0.08 : 650;
+    if (hi > lo) out[i].dEnd = Math.max(lo, Math.min(hi, out[i].dEnd + (rng() * 2 - 1) * amp));
+  }
+  return out;
 }
 
 function makeRng(seed) {
@@ -250,11 +302,11 @@ if (process.env.MP_WORKER === "1") {
       const parent = pool[Math.floor(rng() * pool.length)];
       cand = mutateS3(parent, rng() < 0.50 ? "macro" : "micro", rng);
     }
-    const res = evalEffCP2(sim, carId, baseSnap, startPos, OPENER_START_FRAME, cand);
+    const res = evalCandidate(sim, carId, baseSnap, startPos, OPENER_START_FRAME, cand, toggles, rng);
     evals++;
     if (res.launchF > 0 && res.minY >= 0.22) {
       hits++;
-      if (res.effCP2 < bestEff + 35 || res.minZLeft < -142.5 || res.cp2V > 250.0 || res.cp2F < 14680) {
+      if (FULL_LAP ? res.effCP2 < bestEff + 40 : (res.effCP2 < bestEff + 35 || res.minZLeft < -142.5 || res.cp2V > 250.0 || res.cp2F < 14680)) {
         try { process.send({ type: "hit", segs: cand, res }); } catch {}
       }
     }
@@ -273,9 +325,10 @@ if (process.env.MP_WORKER === "1") {
   const toggles = ReplayRecorder.deserialize(fs.readFileSync(SEED_PATH, "utf8").trim());
   const openerToggles = ReplayRecorder.deserialize(fs.readFileSync(OPENER_PATH, "utf8").trim());
   const { segs: seedSegs, startPos, baseSnap } = extractS3Segs(sim0, car0, toggles, openerToggles, START_FRAME);
-  const baseRes = evalEffCP2(sim0, car0, baseSnap, startPos, OPENER_START_FRAME, seedSegs);
+  const baseRes = evalEffCP2(sim0, car0, baseSnap, startPos, OPENER_START_FRAME, seedSegs, null, toggles);
 
-  console.log(`=== Arc-Length effCP2 + Left-Wall Hugger (${N_PROCS} procs) | seedF=${START_FRAME} openerF=${OPENER_START_FRAME} | ${DURATION_SEC}s ===`);
+  const FIT_NAME = FULL_LAP ? "finish" : "effCP2";
+  console.log(`=== Arc-Length S3 (${N_PROCS} procs) | seedF=${START_FRAME} openerF=${OPENER_START_FRAME} | ${DURATION_SEC}s | objective=${FIT_NAME}${PERTURB > 0 ? ` x${1 + PERTURB} (perturb ${PERTURB_AMP}m)` : ""} ===`);
   console.log(`  Opener=${path.basename(OPENER_PATH)} | Seed=${path.basename(SEED_PATH)} | Segs=${seedSegs.length} | Base: CP1=${(baseRes.cp1F/1000).toFixed(3)}s CP2=${(baseRes.cp2F/1000).toFixed(3)}s@${baseRes.cp2V.toFixed(1)} | Lip=${(baseRes.launchF/1000).toFixed(3)}s@${baseRes.launchV.toFixed(1)} | leftZ=${baseRes.minZLeft.toFixed(1)} | effCP2=${baseRes.effCP2.toFixed(1)}`);
 
   let bestEff = baseRes.effCP2;
@@ -289,7 +342,7 @@ if (process.env.MP_WORKER === "1") {
       const c = ReplayRecorder.getControlsAtFrame(openerToggles, f);
       sim0.step(car0, c, 1); rec.recordFrame(c);
     }
-    evalEffCP2(sim0, car0, baseSnap, startPos, OPENER_START_FRAME, segs, rec);
+    evalEffCP2(sim0, car0, baseSnap, startPos, OPENER_START_FRAME, segs, rec, toggles);
     const str = rec.serialize() + "\n";
     fs.writeFileSync(path.join(OUT_DIR, fname), str);
     fs.writeFileSync(path.join(OUT_DIR, latestName), str);
@@ -328,8 +381,8 @@ if (process.env.MP_WORKER === "1") {
           bestEff = msg.res.effCP2;
           const dt = ((Date.now() - t0) / 1000).toFixed(1);
           const r = msg.res;
-          console.log(`🔥🏆 [${dt}s | ${totalEvals} evals] NEW effCP2=${bestEff.toFixed(1)} | CP1=${(r.cp1F/1000).toFixed(3)}s CP2=${(r.cp2F/1000).toFixed(3)}s@${r.cp2V.toFixed(1)} | Lip=${(r.launchF/1000).toFixed(3)}s@${r.launchV.toFixed(1)} projX=${r.projX.toFixed(1)} | leftZ=${r.minZLeft.toFixed(1)} | segs=${msg.segs.length}`);
-          saveReplay(msg.segs, `effcp2_${Math.round(bestEff)}_cp2_${(r.cp2F/1000).toFixed(3)}s_v${r.cp2V.toFixed(1)}.replay`, "best_effcp2.replay");
+          console.log(`🔥🏆 [${dt}s | ${totalEvals} evals] NEW ${FIT_NAME}=${(bestEff/1000).toFixed(3)}s | CP1=${(r.cp1F/1000).toFixed(3)}s CP2=${(r.cp2F/1000).toFixed(3)}s@${r.cp2V.toFixed(1)} | Lip=${(r.launchF/1000).toFixed(3)}s@${r.launchV.toFixed(1)} | fin=${r.finF > 0 ? (r.finF/1000).toFixed(3) + "s" : "DNF"} projX=${r.projX.toFixed(1)} | leftZ=${r.minZLeft.toFixed(1)} | segs=${msg.segs.length}`);
+          saveReplay(msg.segs, FULL_LAP ? `s3_${(bestEff/1000).toFixed(3)}s_cp2_${(r.cp2F/1000).toFixed(3)}s_v${r.cp2V.toFixed(1)}.replay` : `effcp2_${Math.round(bestEff)}_cp2_${(r.cp2F/1000).toFixed(3)}s_v${r.cp2V.toFixed(1)}.replay`, FULL_LAP ? "best_full_lap.replay" : "best_effcp2.replay");
         }
         if (msg.res.cp2F > 0 && msg.res.cp2F < bestCP2F - 3 && msg.res.launchV >= 245.0) {
           bestCP2F = msg.res.cp2F;
@@ -352,11 +405,11 @@ if (process.env.MP_WORKER === "1") {
     const minZ = Math.min(...poolEntries.map(e => e.res.minZLeft));
     const maxV = Math.max(...poolEntries.map(e => e.res.cp2V));
     const minCP2 = Math.min(...poolEntries.map(e => e.res.cp2F > 0 ? e.res.cp2F : 99999));
-    console.log(`[${dt.toFixed(0)}s/${DURATION_SEC}s | ${(totalEvals/Math.max(1,dt)).toFixed(0)}/s] evals=${totalEvals} hits=${totalHits} (${(100*totalHits/Math.max(1,totalEvals)).toFixed(1)}%) | bestEffCP2=${bestEff.toFixed(1)} | maxCP2V=${maxV.toFixed(1)} | minZ=${minZ.toFixed(1)} | minCP2=${(minCP2/1000).toFixed(3)}s`);
+    console.log(`[${dt.toFixed(0)}s/${DURATION_SEC}s | ${(totalEvals/Math.max(1,dt)).toFixed(0)}/s] evals=${totalEvals} hits=${totalHits} (${(100*totalHits/Math.max(1,totalEvals)).toFixed(1)}%) | best${FIT_NAME === "finish" ? "Fin" : "EffCP2"}=${(bestEff/1000).toFixed(3)} | maxCP2V=${maxV.toFixed(1)} | minZ=${minZ.toFixed(1)} | minCP2=${(minCP2/1000).toFixed(3)}s`);
     if (dt >= DURATION_SEC) {
       clearInterval(timer);
       for (const w of workers) { try { w.send({ type: "stop" }); } catch {} }
-      console.log(`EFFCP2 DONE in ${dt.toFixed(1)}s | bestEffCP2=${bestEff.toFixed(1)}`);
+      console.log(`S3 SEARCH DONE in ${dt.toFixed(1)}s | best ${FIT_NAME}=${(bestEff/1000).toFixed(3)}s`);
       setTimeout(() => process.exit(0), 200);
     }
   }, 15000);
