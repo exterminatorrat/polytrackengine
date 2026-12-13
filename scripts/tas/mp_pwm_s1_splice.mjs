@@ -81,11 +81,11 @@ function evalSplice(sim, carId, baseSnap, seedT, u, recordRec = null) {
   const zErr = Math.abs(spZ - TGT_Z);
   const vErr = Math.abs(spV - TGT_V);
   const fzErr = Math.abs(spFz - TGT_FZ);
-  // Smooth state-match score: reward matching (z, fz, v) tightly AND arriving BEFORE f=3500!
-  let score = (3500 - spliceF) * 12.0 - zErr * 180.0 - fzErr * 600.0 - vErr * 15.0;
+  // Smooth state-match score: lock onto exact (z, fz, v) tightly AND arrive BEFORE f=3500!
+  let score = (3500 - spliceF) * 14.0 - zErr * 450.0 - fzErr * 3500.0 - vErr * 35.0;
 
   let finF = -1, finV = 0, cp1F = -1, minY = 999;
-  if (zErr < 1.2 && fzErr < 0.08 && vErr < 8.0) {
+  if (zErr < 0.8 && fzErr < 0.04 && vErr < 5.0) {
     // Test full-lap splice straight into 21.921s's f=3500..Finish!
     for (let f = spliceF; f < 22100; f++) {
       const sf = 3500 + (f - spliceF);

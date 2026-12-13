@@ -196,8 +196,7 @@ if (process.env.S3E_WORKER === "1") {
   const startPos = { x: px, y: py, z: pz };
   const endSpan = 15600 - START_FRAME;
 
-  const initScale = Number(process.env.INIT_SCALE || 1.0);
-  const x0 = extractSteerKnots(seedT, START_FRAME, 15600, KNOTS).map(v => v * initScale);
+  const x0 = extractSteerKnots(seedT, START_FRAME, 15600, KNOTS);
   const baseRes = evalS3Exit(sim, carId, baseSnap, startPos, START_FRAME, endSpan, x0);
 
   const N = KNOTS;

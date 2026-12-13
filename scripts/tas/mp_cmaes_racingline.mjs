@@ -114,11 +114,11 @@ function evalRacingLine(sim, carId, baseSnap, spine, seedT, vec, cutoffF = 22300
         // Positive => target is to the RIGHT (or LEFT — let's check sign: fwd=(0,1), target=(-1,0) -> fx*0 - 1*(-1) = +1)
         // Wait: in PolyTrack, car right vector is (-fz, fx) or (fz, -fx)?
         // Cross(fwd, toTarget).y = fz * dx - fx * dz
-        const rx = fz, rz = -fx;
+        const rx = -fz, rz = fx;
         const latSin = (rx * dx + rz * dz) / dLen;
         const steerCmd = Math.max(-1, Math.min(1, latSin * steerGain));
 
-        if (f % 10 === 0) {
+        if (f % 5 === 0) {
           err += steerCmd;
           if (err >= 0.5) { dir = 1; err -= 1.0; }
           else if (err <= -0.5) { dir = -1; err += 1.0; }
