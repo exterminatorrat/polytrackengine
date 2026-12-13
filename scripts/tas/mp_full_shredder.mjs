@@ -163,6 +163,9 @@ if (process.env.MP_WORKER === "1") {
         process.send({ type: "diverse", segs: cand, res });
       }
     }
+    if (evals % 25 === 0) {
+      await new Promise(r => setImmediate(r));
+    }
     if (evals % 150 === 0) {
       process.send({ type: "stats", evals: 150, fins });
       fins = 0;
@@ -190,7 +193,7 @@ if (process.env.MP_WORKER === "1") {
 
   function syncAll() {
     const merged = [...speedPool.slice(0, 8).map(x => x.segs), ...divPool.slice(0, 6).map(x => x.segs)];
-    for (const p of procs) { if (p.connected) p.send({ type: "sync", pool: merged, bestFin }); }
+    for (const p of procs) { if (p.connected) { try { p.send({ type: "sync", pool: merged, bestFin }); } catch {} } }
   }
 
   for (let i = 0; i < N_PROCS; i++) {
