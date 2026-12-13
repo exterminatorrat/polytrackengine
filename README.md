@@ -32,8 +32,19 @@ On top of the headless kernel, the repository implements a full autonomous racin
 
 | Milestone | Split / Time | Key Technique | Artifact |
 | :--- | :---: | :--- | :--- |
-| **Full Lap PB** | **`21.939s`** (`304.8 km/h` finish) | Sigma-Delta PWM Final Deck (`-184 ms` vs human RTA WR) | [`replays/summer1_wr_21.939s.replay`](replays/summer1_wr_21.939s.replay) |
-| **CP1 Split PB** | **`9.439s`** (`350.3 km/h`) | Frame-based opening & ramp-drop shredder (`-8 ms` vs TAS WR CP1) | [`replays/summer1_cp1_9.439s.replay`](replays/summer1_cp1_9.439s.replay) |
+| **Full Lap PB** | **`21.904s`** (`308.8 km/h` finish, `343.6 km/h` peak) | ΣΔ-PWM Final Deck + Pure-Pursuit Exit-A rollout (`-219 ms` vs human RTA WR) | [`replays/summer1_wr_21.904s.replay`](replays/summer1_wr_21.904s.replay) |
+| **CP1 Split PB** | **`9.439s`** (`350.3 km/h`) | Frame-based opening & ramp-drop shredder (`-9 ms` vs the PB lap's own CP1) | [`replays/summer1_cp1_9.439s.replay`](replays/summer1_cp1_9.439s.replay) |
+
+Gate convention: `cp0`, `cp1`, `cp2` are the three checkpoints after the start gate, and all split comparisons use that ordering. Splits of the PB lap, re-simulated from frame 0:
+
+| Gate | Time | Speed |
+| :--- | :---: | :---: |
+| `cp0` | `4.079s` | `186.0 km/h` |
+| `cp1` | `9.448s` | `320.2 km/h` |
+| `cp2` | `14.744s` | `248.2 km/h` |
+| **Finish** | **`21.904s`** | **`308.8 km/h`** |
+
+`replays/summer1_wr_latest.replay` always mirrors the newest verified PB, and `replays/` keeps the whole rung-by-rung progression back to `22.115s`.
 
 ---
 
@@ -143,6 +154,9 @@ Beyond neural policies, the engine includes parallel CPU optimizers operating di
 - **Multi-Process Frame Shredders (`scripts/tas/mp_frame_shredder.mjs`, `mp_full_shredder.mjs`, `mp_s1_opening.mjs`):** `child_process.fork` fleets (scaling linearly across 10–26+ CPU cores) that mutate absolute frame-indexed control segments (`{ fEnd, mask }`) with zero ripple propagation.
 - **Multi-Stage Beam Search (`scripts/tas/mp_beam_s3_205.mjs`, `mp_beam_s3_308.mjs`, `mp_beam_s1s2.mjs`):** Uses WASM heap snapshots to explore high-speed banked lines under explicit physical invariants (minimum bowl velocity, curb clearance, and exit alignment).
 - **Sigma-Delta PWM Continuous Steering (`scripts/tas/mp_pwm_s3.mjs`, `mp_pwm_s4.mjs`):** Parameterizes steering across a section as continuous duty-cycle knots `u[0..K-1] ∈ [-1, +1]` and modulates them into binary Left/Right key inputs via a 1st-order Sigma-Delta modulator at a configurable quantum (default `15 ms`), producing analog-equivalent steering arcs that eliminate full-lock tire scrub on high-speed decks.
+- **CMA-ES Sector Solvers (`scripts/tas/mp_cmaes_*.mjs`):** Treats a sector's 1000 Hz input as a residual/PWM knot vector and evolves it against true finish time or a calibrated lip/landing objective, with sector-specific variants for Jump-2 launch, U-turn, banking, and closed S4 shredding.
+- **Closed-Loop Pure-Pursuit Rollouts (`scripts/tas/mp_s3_beam_pp.mjs`):** Seeds beam snapshots from clean entry-brake prefixes, then lets a Pure-Pursuit controller drive the sector at 1000 Hz with 1.1–2.1° micro-PWM steering corrections before handing off to the next sector.
+- **Autonomous WR Loop (`scripts/tas/auto_wr_loop.mjs`):** Chains S3 solve → S3/S4 splice → S4 CMA-ES over rotating best seeds and start frames, re-verifies every candidate from frame 0 under a `minY ≥ 0.22` ground-clearance invariant, and only then writes a new `replays/summer1_wr_<time>s.replay`. It terminates at its own sub-`21.824s` target.
 
 ### 5. Wire Formats & Replay Parity
 
@@ -167,6 +181,10 @@ npm run fetch:polytrack
 # Verify built-in WASM determinism, bit-exact replay round-trip parity, and multi-core throughput
 npm run bench:sim
 ```
+
+Nothing here runs before step 1: `vendor/` holds the proprietary PolyTrack `0.6.3` build (physics WASM, collision payload, GLB models, and all 17 official `.track` files) pulled from `app-polytrack.kodub.com`, and it is deliberately gitignored instead of redistributed. The fetch needs network access plus a local Chrome/Chromium for the collision-mesh extraction pass (`CHROME_PATH` overrides the lookup).
+
+Reference run on an Apple-silicon laptop: `38 ms` initialization, `66,079 ticks/s` single-worker (`1,322` RL steps/s at 20 Hz), `246,189 ticks/s` across 8 workers, and a bit-exact replay round trip.
 
 ### 2. Install Python Dependencies & Run Tests
 
@@ -218,7 +236,7 @@ node scripts/tas/mp_pwm_s4.mjs replays/summer1_wr_latest.replay 18480 10 180 16 
 
 ```bash
 # Watch the current WR replay against an earlier milestone ghost
-npm run viewer -- replays/summer1_wr_21.939s.replay --ghost replays/summer1_wr_21.947s.replay --track summer1
+npm run viewer -- replays/summer1_wr_21.904s.replay --ghost replays/summer1_wr_21.939s.replay --track summer1
 ```
 
 ---
@@ -250,6 +268,6 @@ polytrackengine/
 │   ├── fetch_polytrack.mjs     # Local PolyTrack 0.6.3 asset fetcher & collision mesh extractor
 │   ├── viewer.mjs              # Standalone 3D WebGL2 replay & ghost comparison server
 │   └── tas/                    # Multi-process beam search, frame shredders, surgery & ΣΔ-PWM optimizers
-├── replays/                    # Verified WR & split .replay artifacts (up to 21.939s Summer 1)
+├── replays/                    # Verified WR & split .replay artifacts (up to 21.904s Summer 1)
 └── tests/                      # Pytest suite covering env, PPO, IQN, bruteforce, and phases 4–6
 ```
