@@ -33,6 +33,12 @@ const FULL_LAP = process.env.FULL_LAP === "1";
 const PERTURB = Math.max(0, Number(process.env.PERTURB || 0));
 const PERTURB_AMP = Number(process.env.PERTURB_AMP || 0.12);
 const MAX_LAP_F = 24000;
+// CONTACT_BIAS=1 scores full-lap finish plus a penalty for not reaching deep enough into the U-turn
+// bowl, so the search looks for a contact line that is fast to CP3 *and* exits low/deep-left -- the
+// one combination the 708-lap archive never contains.
+const CONTACT_BIAS = process.env.CONTACT_BIAS === "1";
+const CONTACT_TARGET_Z = Number(process.env.CONTACT_TARGET_Z || -141.5);
+const CONTACT_WEIGHT = Number(process.env.CONTACT_WEIGHT || 8.0);
 
 const VALID_MASKS = [1, 3, 9, 5, 7, 13, 0, 2, 8, 4, 6];
 function ctrlToMask(c) { return (c.up ? 1 : 0) | (c.right ? 2 : 0) | (c.down ? 4 : 0) | (c.left ? 8 : 0); }
@@ -93,6 +99,7 @@ function evalEffCP2(sim, carId, baseSnap, startPos, startF, segs, recordRec = nu
   let cp1F = -1, cp2F = -1, cp2V = 0, cp2X = 0;
   let launchF = -1, launchV = 0, launchX = 0, launchVx = 0;
   let minZLeft = 0, minY = 999;
+  let minZUturn = 0;
   let endF = -1;
   let finF = -1, finV = 0;
 
@@ -110,6 +117,7 @@ function evalEffCP2(sim, carId, baseSnap, startPos, startF, segs, recordRec = nu
     if (y < 0.22 || y > 55 || x < -335 || z < -165) { endF = -f - 1; break; }
     if (cp1F === -1 && s.nextCheckpointIndex >= 2) cp1F = f + 1;
     if (cp1F > 0 && x >= -215 && x <= -160 && y < 12.5 && z < minZLeft) minZLeft = z;
+    if (cp1F > 0 && s.nextCheckpointIndex < 3 && z < minZUturn) minZUturn = z;
     if (cp2F === -1 && s.nextCheckpointIndex >= 3) { cp2F = f + 1; cp2V = s.speedKmh; cp2X = x; }
     if (cp2F > 0 && z >= -25.0) {
       if (x >= -105.5 && x <= -86.0 && y >= 11.5) {
@@ -142,8 +150,11 @@ function evalEffCP2(sim, carId, baseSnap, startPos, startF, segs, recordRec = nu
   const proxyFit = (launchF > 0 && launchV >= 245.0 && minY >= 0.22)
     ? cp2F + 7184.0 - (cp2V - 248.0) * 6.0 - (launchV - 267.0) * 3.5 + wallPen + aimPen
     : 99999;
-  const effCP2 = FULL_LAP ? (finF > 0 && minY >= 0.22 ? finF : 99999) : proxyFit;
-  return { cp1F, cp2F, cp2V, cp2X, launchF, launchV, launchX, launchVx, projX, minZLeft, minY, finF, finV, effCP2 };
+  let effCP2 = FULL_LAP ? (finF > 0 && minY >= 0.22 ? finF : 99999) : proxyFit;
+  if (CONTACT_BIAS && effCP2 < 99999) {
+    effCP2 += Math.max(0, minZUturn - CONTACT_TARGET_Z) * CONTACT_WEIGHT;
+  }
+  return { cp1F, cp2F, cp2V, cp2X, launchF, launchV, launchX, launchVx, projX, minZLeft, minZUturn, minY, finF, finV, effCP2 };
 }
 
 function jitterSegs(segs, rng, amp) {
@@ -245,7 +256,8 @@ function mutateS3(inSegs, mode, rng) {
       }
     } else if (r < 0.86) {
       const idx = Math.floor(rng() * (segs.length - 1));
-      segs[idx].mask = rng() < 0.85 ? [1, 3, 9, 5][Math.floor(rng() * 4)] : VALID_MASKS[Math.floor(rng() * VALID_MASKS.length)];
+      const preferred = CONTACT_BIAS ? [1, 9, 13, 3] : [1, 3, 9, 5];
+      segs[idx].mask = rng() < 0.85 ? preferred[Math.floor(rng() * preferred.length)] : VALID_MASKS[Math.floor(rng() * VALID_MASKS.length)];
     } else if (r < 0.94 && segs.length < 90) {
       const idx = Math.floor(rng() * (segs.length - 1));
       const prevD = idx === 0 ? 0 : segs[idx - 1].dEnd;
@@ -381,7 +393,7 @@ if (process.env.MP_WORKER === "1") {
           bestEff = msg.res.effCP2;
           const dt = ((Date.now() - t0) / 1000).toFixed(1);
           const r = msg.res;
-          console.log(`🔥🏆 [${dt}s | ${totalEvals} evals] NEW ${FIT_NAME}=${(bestEff/1000).toFixed(3)}s | CP1=${(r.cp1F/1000).toFixed(3)}s CP2=${(r.cp2F/1000).toFixed(3)}s@${r.cp2V.toFixed(1)} | Lip=${(r.launchF/1000).toFixed(3)}s@${r.launchV.toFixed(1)} | fin=${r.finF > 0 ? (r.finF/1000).toFixed(3) + "s" : "DNF"} projX=${r.projX.toFixed(1)} | leftZ=${r.minZLeft.toFixed(1)} | segs=${msg.segs.length}`);
+          console.log(`🔥🏆 [${dt}s | ${totalEvals} evals] NEW ${FIT_NAME}=${(bestEff/1000).toFixed(3)}s | uturnZ=${(r.minZUturn ?? 0).toFixed(1)} | CP1=${(r.cp1F/1000).toFixed(3)}s CP2=${(r.cp2F/1000).toFixed(3)}s@${r.cp2V.toFixed(1)} | Lip=${(r.launchF/1000).toFixed(3)}s@${r.launchV.toFixed(1)} | fin=${r.finF > 0 ? (r.finF/1000).toFixed(3) + "s" : "DNF"} projX=${r.projX.toFixed(1)} | leftZ=${r.minZLeft.toFixed(1)} | segs=${msg.segs.length}`);
           saveReplay(msg.segs, FULL_LAP ? `s3_${(bestEff/1000).toFixed(3)}s_cp2_${(r.cp2F/1000).toFixed(3)}s_v${r.cp2V.toFixed(1)}.replay` : `effcp2_${Math.round(bestEff)}_cp2_${(r.cp2F/1000).toFixed(3)}s_v${r.cp2V.toFixed(1)}.replay`, FULL_LAP ? "best_full_lap.replay" : "best_effcp2.replay");
         }
         if (msg.res.cp2F > 0 && msg.res.cp2F < bestCP2F - 3 && msg.res.launchV >= 245.0) {
