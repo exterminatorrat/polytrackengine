@@ -142,13 +142,11 @@ function renderTracks() {
   const el = $("tracks");
   el.innerHTML = "";
   $("trackCount").textContent = String(state.trackList.length);
-  const withRuns = state.trackList.filter((t) => t.bestMs);
-  const shown = withRuns.length ? withRuns : state.trackList.slice(0, 6);
-  for (const t of shown) {
+  for (const t of state.trackList) {
     const b = document.createElement("div");
     b.className = "row-track" + (t.id === state.trackId ? " active" : "");
     b.innerHTML = `<span class="nm">${t.name}</span><span class="tm ${t.bestMs ? "" : "none"}">${t.bestMs ? fmtMs(t.bestMs) : "—"}</span>`;
-    b.onclick = () => selectTrack(t.id);
+    if (t.runs) b.onclick = () => selectTrack(t.id);
     el.appendChild(b);
   }
 }
@@ -157,7 +155,11 @@ function renderRuns() {
   const el = $("runs");
   el.innerHTML = "";
   const list = trackRuns(state.trackId);
-  $("runCount").textContent = `${list.length} runs`;
+  $("runCount").textContent = `${list.length} ${list.length === 1 ? "run" : "runs"}`;
+  if (!list.length) {
+    el.innerHTML = `<div class="empty">no replays committed for this track yet</div>`;
+    return;
+  }
   const finished = list.filter((r) => r.finished && r.timeMs);
   const bestTime = finished.length ? Math.min(...finished.map((r) => r.timeMs)) : null;
   for (const r of list) {

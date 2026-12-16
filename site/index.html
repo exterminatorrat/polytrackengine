@@ -50,6 +50,9 @@
   .sec { min-height: 0; }
   .sec + .sec { border-top: 1px solid var(--color-concrete); margin-top: 14px; padding-top: 14px; }
   .sec.scroll { overflow-y: auto; }
+  .track-scroll { max-height: 232px; overflow-y: auto; }
+  .track-scroll::-webkit-scrollbar { width: 6px; }
+  .track-scroll::-webkit-scrollbar-thumb { background: var(--color-concrete); }
   .sec.scroll::-webkit-scrollbar { width: 6px; }
   .sec.scroll::-webkit-scrollbar-thumb { background: var(--color-concrete); }
 
@@ -183,7 +186,7 @@
   <aside class="rail">
     <div class="sec">
       <div class="sec-head"><span>Tracks</span><span class="count" id="trackCount">—</span></div>
-      <div id="tracks"></div>
+      <div class="track-scroll"><div id="tracks"></div></div>
       <button class="all-tracks" id="allTracks">All 17 tracks</button>
     </div>
     <div class="sec scroll" style="flex: 1">
