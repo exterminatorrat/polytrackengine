@@ -7,7 +7,9 @@
   "scripts": {
     "fetch:polytrack": "node scripts/fetch_polytrack.mjs",
     "bench:sim": "node sim/benchmark.mjs",
-    "viewer": "node scripts/viewer.mjs"
+    "viewer": "node scripts/viewer.mjs",
+    "site": "node scripts/build_site.mjs",
+    "site:serve": "node scripts/build_site.mjs && npx --yes serve site -l 4180"
   },
   "engines": {
     "node": ">=20.0.0"
