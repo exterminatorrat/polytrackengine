@@ -627,12 +627,14 @@ function buildCarPatternTexture(build) {
   return carPatternTex;
 }
 
-// Wheel attachment positions (exact PolyTrack 0.6.3 constants)
+// Exact PolyTrack 0.6.3 car chassis massOffset & wheel attachment positions
+const CAR_MASS_OFFSET = 0.6;
+const WHEEL_Y = 0.27 - 0.0781; // ae[i].y - suspensionResetLength
 const WHEEL_OFFSETS = [
-  { x:  0.627909, y: 0.015, z:  1.3478,  front: true,  right: false },
-  { x: -0.627909, y: 0.015, z:  1.3478,  front: true,  right: true  },
-  { x:  0.720832, y: 0.015, z: -1.52686, front: false, right: false },
-  { x: -0.720832, y: 0.015, z: -1.52686, front: false, right: true  },
+  { x:  0.627909, y: WHEEL_Y, z:  1.3478,  front: true,  right: false },
+  { x: -0.627909, y: WHEEL_Y, z:  1.3478,  front: true,  right: true  },
+  { x:  0.720832, y: WHEEL_Y, z: -1.52686, front: false, right: false },
+  { x: -0.720832, y: WHEEL_Y, z: -1.52686, front: false, right: true  },
 ];
 
 let carGltf = null;
@@ -652,7 +654,7 @@ function assembleCarFromGLB(gltf, build, isGhost = false) {
 
   const patternTex = isGhost ? null : buildCarPatternTexture(build);
   const ghostMat = isGhost
-    ? new THREE.MeshStandardMaterial({ color: 0x38e8ff, transparent: true, opacity: 0.38, roughness: 0.35, depthWrite: false })
+    ? new THREE.MeshStandardMaterial({ color: 0x38e8ff, transparent: true, opacity: 0.38, roughness: 0.35, depthWrite: false, side: THREE.DoubleSide })
     : null;
   let brakeMat = null;
 
@@ -669,6 +671,8 @@ function assembleCarFromGLB(gltf, build, isGhost = false) {
         return;
       }
       const m = child.material.clone();
+      m.side = THREE.DoubleSide;
+      m.shadowSide = THREE.DoubleSide;
       const mn = m.name || "";
       if (mn === "Main") {
         m.color.set(0xffffff);
@@ -702,9 +706,9 @@ function assembleCarFromGLB(gltf, build, isGhost = false) {
   const body = cloneStyled(bodySrc);
   const susp = cloneStyled(suspSrc);
   const exh = cloneStyled(exhSrc);
-  if (body) root.add(body);
-  if (susp) root.add(susp);
-  if (exh) root.add(exh);
+  if (body) { body.position.y += CAR_MASS_OFFSET; root.add(body); }
+  if (susp) { susp.position.y += CAR_MASS_OFFSET; root.add(susp); }
+  if (exh)  { exh.position.y  += CAR_MASS_OFFSET; root.add(exh); }
 
   const frontPivots = [];
   const wheelSpins = [];
@@ -714,7 +718,7 @@ function assembleCarFromGLB(gltf, build, isGhost = false) {
     const spinGroup = new THREE.Group();
     const wMesh = cloneStyled(wheelSrc, true);
     if (wMesh) {
-      if (w.right) wMesh.rotation.y = Math.PI;
+      if (w.right) wMesh.scale.x = -1;
       spinGroup.add(wMesh);
     }
     pivot.add(spinGroup);
@@ -937,14 +941,14 @@ function draw3D() {
       camFwd = [fx, 0, fz];
       camInit = true;
     } else {
-      const hLerp = 1 - Math.exp(-14 * lastDt);
+      const hLerp = 1 - Math.exp(-22 * lastDt);
       camFwd[0] += (fx - camFwd[0]) * hLerp;
       camFwd[2] += (fz - camFwd[2]) * hLerp;
       const nLen = Math.hypot(camFwd[0], camFwd[2]) || 1;
       camFwd[0] /= nLen; camFwd[2] /= nLen;
     }
-    camera.position.set(cur.pos[0] - camFwd[0] * 9.2, cur.pos[1] + 3.6, cur.pos[2] - camFwd[2] * 9.2);
-    camera.lookAt(cur.pos[0] + camFwd[0] * 5.0, cur.pos[1] + 1.0, cur.pos[2] + camFwd[2] * 5.0);
+    camera.position.set(cur.pos[0] - camFwd[0] * 7.4, cur.pos[1] + 2.8, cur.pos[2] - camFwd[2] * 7.4);
+    camera.lookAt(cur.pos[0] + camFwd[0] * 5.0, cur.pos[1] + 1.1, cur.pos[2] + camFwd[2] * 5.0);
   } else {
     let tx = cur.pos[0], ty = cur.pos[1] + 0.8, tz = cur.pos[2];
     if (g) {
@@ -955,10 +959,9 @@ function draw3D() {
         tz = (cur.pos[2] + g.pos[2]) * 0.5;
       }
     }
-    const oLerp = 1 - Math.exp(-12 * lastDt);
-    orbitTarget[0] += (tx - orbitTarget[0]) * oLerp;
-    orbitTarget[1] += (ty - orbitTarget[1]) * oLerp;
-    orbitTarget[2] += (tz - orbitTarget[2]) * oLerp;
+    orbitTarget[0] = tx;
+    orbitTarget[1] = ty;
+    orbitTarget[2] = tz;
     camera.position.set(
       orbitTarget[0] + state.cam.dist * Math.cos(state.cam.pitch) * Math.sin(state.cam.yaw),
       orbitTarget[1] + state.cam.dist * Math.sin(state.cam.pitch),
