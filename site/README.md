@@ -2,6 +2,18 @@
 
 Static gallery of every replay in `../replays/`, played back with the game's own physics.
 
+## Layout
+
+The workbench mirrors the Paper design "Polytrack Engine": a paper-white rail (tracks, replays,
+solver, splits) against an asphalt canvas with a top-down track map, chase camera and ghost, a
+live speed readout, and a per-channel input timeline underneath.
+
+## Replay encodings
+
+`scripts/build_site.mjs` reads PolyTrack's delta-framed toggles and, when a file fails to reach a
+single checkpoint, retries it as the older absolute-frame encoding (`ReplayRecorder.deserializeLegacy`).
+The run is labelled with whichever encoding worked.
+
 ## Publishing
 
 The build needs the vendored PolyTrack assets and, on a cold cache, headless Chrome to extract

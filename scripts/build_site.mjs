@@ -114,8 +114,9 @@ function extractTrackGeometry(track, partMetaById) {
   };
 }
 
-function simulate(sim, track, replayString) {
-  const toggles = ReplayRecorder.deserialize(replayString);
+function simulate(sim, track, replayString, legacy = false) {
+  const toggles = legacy ? ReplayRecorder.deserializeLegacy(replayString) : ReplayRecorder.deserialize(replayString);
+  const splits = [];
   let lastToggle = 0;
   for (const arr of Object.values(toggles)) if (arr.length) lastToggle = Math.max(lastToggle, arr[arr.length - 1]);
   const maxFrames = Math.min(180000, Math.max(lastToggle + 12000, 30000));
@@ -127,6 +128,7 @@ function simulate(sim, track, replayString) {
   let finishFrames = null;
   let maxSpeedKmh = 0;
   let maxCp = 0;
+  let lastCp = 0;
 
   try {
     while (frame < maxFrames) {
@@ -135,12 +137,23 @@ function simulate(sim, track, replayString) {
       frame = s.frames;
       if (s.speedKmh > maxSpeedKmh) maxSpeedKmh = s.speedKmh;
       if (s.nextCheckpointIndex > maxCp) maxCp = s.nextCheckpointIndex;
+      if (s.nextCheckpointIndex > lastCp) {
+        splits.push(frame);
+        lastCp = s.nextCheckpointIndex;
+      }
       if (frame % SAMPLE_EVERY === 0 || s.hasFinished) {
+        const slip = s.wheelSkidInfo && s.wheelSkidInfo.length
+          ? s.wheelSkidInfo.reduce((a, v) => a + Math.abs(v || 0), 0) / s.wheelSkidInfo.length
+          : 0;
+        const contact = s.wheelContact ? s.wheelContact.filter((w) => w != null).length : 0;
         samples.push(
           r2(frame),
           r2(s.position.x), r2(s.position.y), r2(s.position.z),
           +s.quaternion.x.toFixed(3), +s.quaternion.y.toFixed(3), +s.quaternion.z.toFixed(3), +s.quaternion.w.toFixed(3),
           r2(s.speedKmh),
+          +((s.steering ?? 0)).toFixed(3),
+          +slip.toFixed(3),
+          contact,
         );
       }
       if (s.hasFinished && !finished) {
@@ -154,7 +167,7 @@ function simulate(sim, track, replayString) {
     sim.deleteCar(carId);
   }
 
-  return { samples, frames: frame, finished, finishFrames, maxSpeedKmh: r2(maxSpeedKmh), maxCp };
+  return { samples, frames: frame, finished, finishFrames, maxSpeedKmh: r2(maxSpeedKmh), maxCp, splits, toggles };
 }
 
 async function main() {
@@ -211,11 +224,26 @@ async function main() {
 
     const raw = fs.readFileSync(path.join(REPLAYS_DIR, file), "utf8").trim();
     let res;
+    let encoding = "delta";
     try {
       res = simulate(sim, track, raw);
+      // A file written by the pre-2026-12-13 absolute codec decodes to nonsense under the game's
+      // delta framing, so the car never reaches a checkpoint. Re-run it as absolute before giving up.
+      if (!res.finished && res.maxCp === 0) {
+        const alt = simulate(sim, track, raw, true);
+        if (alt.maxCp > res.maxCp || alt.finished || alt.frames > res.frames) {
+          res = alt;
+          encoding = "absolute";
+        }
+      }
     } catch (e) {
-      console.warn(`skip ${file}: ${e.message}`);
-      continue;
+      try {
+        res = simulate(sim, track, raw, true);
+        encoding = "absolute";
+      } catch (e2) {
+        console.warn(`skip ${file}: ${e2.message}`);
+        continue;
+      }
     }
 
     const ann = annotation.get(file) || {};
@@ -223,7 +251,17 @@ async function main() {
     const id = path.basename(file, ".replay");
     fs.writeFileSync(
       path.join(OUT_DIR, "runs", `${id}.json`),
-      JSON.stringify({ id, track: name, frameStride: SAMPLE_EVERY, samples: res.samples, maxSpeedKmh: res.maxSpeedKmh, maxCp: res.maxCp }),
+      JSON.stringify({
+        id,
+        track: name,
+        frameStride: SAMPLE_EVERY,
+        samples: res.samples,
+        toggles: res.toggles,
+        splits: res.splits,
+        maxSpeedKmh: res.maxSpeedKmh,
+        maxCp: res.maxCp,
+        encoding,
+      }),
     );
     runs.push({
       id,
@@ -236,6 +274,10 @@ async function main() {
       frames: res.frames,
       maxSpeedKmh: res.maxSpeedKmh,
       checkpoints: res.maxCp,
+      splits: res.splits,
+      solver: ann.solver ?? null,
+      encoding,
+      note: ann.notes ?? null,
     });
     console.log(`run ${id}: ${res.finished ? `${(res.finishFrames / 1000).toFixed(3)}s` : "DNF"} ${res.maxSpeedKmh} km/h`);
   }
@@ -248,6 +290,17 @@ async function main() {
       (a.timeMs ?? 1e9) - (b.timeMs ?? 1e9) ||
       a.label.localeCompare(b.label),
   );
+  const pretty = (n) => n.replace(/^([a-z]+)(\d+)$/, (_, w, i) => w.charAt(0).toUpperCase() + w.slice(1) + " " + i);
+  const official = fs
+    .readdirSync(tracksDir)
+    .filter((f) => f.endsWith(".track"))
+    .map((f) => path.basename(f, ".track"))
+    .sort();
+  const tracks = official.map((n) => {
+    const own = runs.filter((r) => r.track === n && r.finished && r.timeMs);
+    return { id: n, name: pretty(n), bestMs: own.length ? Math.min(...own.map((r) => r.timeMs)) : null, runs: own.length };
+  });
+
   fs.writeFileSync(
     path.join(OUT_DIR, "manifest.json"),
     JSON.stringify(
@@ -255,7 +308,7 @@ async function main() {
         generatedAt: new Date().toISOString(),
         engine: `polytrack ${VERSION}`,
         runs,
-        tracks: [...trackCache.keys()],
+        tracks,
       },
       null,
       0,
