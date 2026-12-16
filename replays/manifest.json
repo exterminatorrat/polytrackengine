@@ -1,0 +1,11 @@
+[
+  {
+    "file": "summer2_wr_17.786s.replay",
+    "track": "summer2",
+    "timeMs": 17786,
+    "kind": "wr",
+    "campaign": "game-import",
+    "seed": "human",
+    "notes": "Imported from the live game; gates 8736/10770/17786 ms, minY 10.32"
+  }
+]
