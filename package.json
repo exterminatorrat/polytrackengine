@@ -12,6 +12,6 @@
     "site:serve": "node scripts/build_site.mjs && npx --yes serve site -l 4180"
   },
   "engines": {
-    "node": ">=20.0.0"
+    "node": "22.x"
   }
 }
