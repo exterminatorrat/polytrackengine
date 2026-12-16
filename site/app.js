@@ -74,12 +74,12 @@ const state = {
   runMeta: null,
   best: null,          // ghost run meta + data
   bestData: null,
-  view: "top",
+  view: "chase",
   showGhost: true,
   t: 0,
   playing: true,
-  rate: 0.5,
-  cam: { yaw: 0.9, pitch: 0.42, dist: 15 },
+  rate: 1,
+  cam: { yaw: 0.6, pitch: 0.45, dist: 35 },
 };
 
 const fmt = (ms) => (ms == null ? "—" : (ms / 1000).toFixed(3));
@@ -396,26 +396,35 @@ function drawMap() {
   }
 }
 
-// ---------------------------------------------------------------- 3D view
+// ---------------------------------------------------------------- 3D view (MacBook local viewer renderer)
 const canvas = $("gl");
-const gl = canvas.getContext("webgl2", { antialias: true, alpha: true, premultipliedAlpha: false });
+const gl = canvas.getContext("webgl2", { antialias: true });
 const VS = `#version 300 es
-in vec3 aPos; in vec3 aNormal; in vec3 aColor;
-uniform mat4 uMVP; uniform mat4 uModel;
-out vec3 vNormal; out vec3 vColor; out vec3 vWorld;
-void main() { vNormal = mat3(uModel) * aNormal; vColor = aColor; vWorld = vec3(uModel * vec4(aPos,1.0)); gl_Position = uMVP * vec4(aPos,1.0); }`;
+layout(location=0) in vec3 aPos;
+layout(location=1) in vec3 aNormal;
+layout(location=2) in vec3 aColor;
+uniform mat4 uMVP;
+uniform mat4 uModel;
+out vec3 vNormal;
+out vec3 vColor;
+void main() {
+  gl_Position = uMVP * vec4(aPos, 1.0);
+  vNormal = mat3(uModel) * aNormal;
+  vColor = aColor;
+}`;
 const FS = `#version 300 es
-precision highp float;
-in vec3 vNormal; in vec3 vColor; in vec3 vWorld;
-uniform vec3 uTint; uniform float uAlpha; uniform vec3 uCam;
-out vec4 frag;
+precision mediump float;
+in vec3 vNormal;
+in vec3 vColor;
+uniform float uAlpha;
+out vec4 outColor;
 void main() {
   vec3 n = normalize(vNormal);
-  vec3 L1 = normalize(vec3(0.45, 0.9, 0.35));
-  vec3 L2 = normalize(vec3(-0.6, 0.4, -0.7));
-  float d = max(dot(n, L1), 0.0) * 0.85 + max(dot(n, L2), 0.0) * 0.3 + 0.3;
-  float rim = pow(1.0 - max(dot(n, normalize(uCam - vWorld)), 0.0), 3.0) * 0.16;
-  frag = vec4(vColor * uTint * d + rim, uAlpha);
+  vec3 lightDir = normalize(vec3(0.45, 0.85, 0.35));
+  float diff = max(dot(n, lightDir), 0.0);
+  float hemi = 0.42 + 0.18 * n.y;
+  vec3 col = vColor * (hemi + 0.58 * diff);
+  outColor = vec4(col, uAlpha);
 }`;
 function compile(type, src) {
   const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
@@ -428,10 +437,10 @@ gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, FS));
 gl.linkProgram(prog);
 gl.useProgram(prog);
 const loc = {
-  aPos: gl.getAttribLocation(prog, "aPos"), aNormal: gl.getAttribLocation(prog, "aNormal"),
-  aColor: gl.getAttribLocation(prog, "aColor"), uMVP: gl.getUniformLocation(prog, "uMVP"),
-  uModel: gl.getUniformLocation(prog, "uModel"), uTint: gl.getUniformLocation(prog, "uTint"),
-  uAlpha: gl.getUniformLocation(prog, "uAlpha"), uCam: gl.getUniformLocation(prog, "uCam"),
+  aPos: 0, aNormal: 1, aColor: 2,
+  uMVP: gl.getUniformLocation(prog, "uMVP"),
+  uModel: gl.getUniformLocation(prog, "uModel"),
+  uAlpha: gl.getUniformLocation(prog, "uAlpha"),
 };
 function makeMesh(positions, normals, colors) {
   const vao = gl.createVertexArray();
@@ -439,7 +448,7 @@ function makeMesh(positions, normals, colors) {
   const buf = (data, l) => {
     const b = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, b);
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(data), gl.STATIC_DRAW);
+    gl.bufferData(gl.ARRAY_BUFFER, data instanceof Float32Array ? data : new Float32Array(data), gl.STATIC_DRAW);
     gl.enableVertexAttribArray(l);
     gl.vertexAttribPointer(l, 3, gl.FLOAT, false, 0, 0);
   };
@@ -467,47 +476,57 @@ function box(w, h, d, color, offset = [0, 0, 0]) {
       }
   return { P, N, C };
 }
-const BODY = [0.93, 0.28, 0.22], CAST = [0.16, 0.17, 0.2], GLASS = [0.35, 0.55, 0.62], TIRE = [0.09, 0.09, 0.1];
-const carPieces = [
-  box(1.75, 0.52, 3.5, BODY, [0, 0.34, 0]), box(1.55, 0.42, 1.75, BODY, [0, 0.72, -0.15]),
-  box(1.42, 0.3, 1.5, GLASS, [0, 0.84, -0.2]), box(1.9, 0.16, 0.5, CAST, [0, 0.2, 1.55]),
-  box(1.9, 0.3, 0.42, CAST, [0, 0.34, -1.7]), box(0.42, 0.42, 0.42, TIRE, [-0.88, 0.24, 1.15]),
-  box(0.42, 0.42, 0.42, TIRE, [0.88, 0.24, 1.15]), box(0.46, 0.46, 0.46, TIRE, [-0.88, 0.26, -1.15]),
-  box(0.46, 0.46, 0.46, TIRE, [0.88, 0.26, -1.15]),
-];
-const carMesh = (() => {
+function createCarMesh(bodyColor, accentColor) {
+  const wheelColor = [0.09, 0.1, 0.13];
+  const pieces = [
+    box(1.55, 0.42, 3.6, bodyColor, [0, 0.35, 0]),
+    box(0.95, 0.34, 1.3, [0.12, 0.16, 0.24], [0, 0.68, -0.15]),
+    box(1.85, 0.12, 0.45, accentColor, [0, 0.18, 1.85]),
+    box(1.85, 0.14, 0.42, accentColor, [0, 0.85, -1.75]),
+    box(0.32, 0.56, 0.62, wheelColor, [-0.88, 0.28, 1.15]),
+    box(0.32, 0.56, 0.62, wheelColor, [0.88, 0.28, 1.15]),
+    box(0.36, 0.6, 0.68, wheelColor, [-0.9, 0.3, -1.15]),
+    box(0.36, 0.6, 0.68, wheelColor, [0.9, 0.3, -1.15]),
+  ];
   const P = [], N = [], C = [];
-  for (const p of carPieces) { P.push(...p.P); N.push(...p.N); C.push(...p.C); }
+  for (const p of pieces) { P.push(...p.P); N.push(...p.N); C.push(...p.C); }
   return makeMesh(P, N, C);
-})();
-let trackMesh = null, markerMesh = null, camPos = [0, 6, 16], camTarget = [0, 0, 0];
+}
+const carMesh = createCarMesh([0.95, 0.22, 0.22], [0.98, 0.85, 0.2]);
+const ghostMesh = createCarMesh([0.12, 0.9, 1.0], [1.0, 1.0, 1.0]);
+
+let trackMesh = null, primaryTrailMesh = null, ghostTrailMesh = null;
+let camFwd = [0, 0, 1], camInit = false, orbitTarget = [0, 0, 0], lastDt = 0.016;
+
+function buildTrailMesh(run, color, yOffset) {
+  if (!run || !run.samples || run.samples.length < STRIDE * 2) return null;
+  const n = run.samples.length / STRIDE;
+  const P = [], N = [], C = [];
+  for (let i = 0; i < n; i++) {
+    const o = i * STRIDE;
+    P.push(run.samples[o + 1], run.samples[o + 2] + yOffset, run.samples[o + 3]);
+    N.push(0, 1, 0);
+    C.push(color[0], color[1], color[2]);
+  }
+  return makeMesh(P, N, C);
+}
 
 function buildTrackMeshes(geom) {
   trackMesh = makeMesh(geom.positions, geom.normals, geom.colors);
-  const P = [], N = [], C = [];
-  const post = (p, color, h = 6) => {
-    const b = box(0.6, h, 0.6, color, [0, h / 2, 0]);
-    for (let i = 0; i < b.P.length; i += 3) {
-      P.push(b.P[i] + p[0], b.P[i + 1] + p[1], b.P[i + 2] + p[2]);
-      N.push(b.N[i], b.N[i + 1], b.N[i + 2]);
-      C.push(b.C[i], b.C[i + 1], b.C[i + 2]);
-    }
-  };
-  for (const c of geom.markers.checkpoints || []) post(c, [0.2, 0.85, 1]);
-  if (geom.markers.start) post(geom.markers.start, [0.5, 1, 0.5]);
-  if (geom.markers.finish) post(geom.markers.finish, [1, 0.85, 0.2], 7.5);
-  markerMesh = P.length ? makeMesh(P, N, C) : null;
 }
 
-function drawMesh(mesh, model, vp, tint = [1, 1, 1], alpha = 1) {
+function forwardFromQuat(q) {
+  const [x, y, z, w] = q;
+  return [2 * (x * z + w * y), 2 * (y * z - w * x), 1 - 2 * (x * x + y * y)];
+}
+
+function drawMesh(mesh, model, vp, alpha = 1.0, mode = gl.TRIANGLES) {
   if (!mesh) return;
   gl.uniformMatrix4fv(loc.uModel, false, model);
   gl.uniformMatrix4fv(loc.uMVP, false, m4.mul(vp, model));
-  gl.uniform3fv(loc.uTint, tint);
   gl.uniform1f(loc.uAlpha, alpha);
-  gl.uniform3fv(loc.uCam, camPos);
   gl.bindVertexArray(mesh.vao);
-  gl.drawArrays(gl.TRIANGLES, 0, mesh.count);
+  gl.drawArrays(mode, 0, mesh.count);
 }
 
 function draw3D() {
@@ -517,43 +536,78 @@ function draw3D() {
     canvas.width = Math.floor(w * dpr); canvas.height = Math.floor(h * dpr);
   }
   gl.viewport(0, 0, canvas.width, canvas.height);
-  gl.clearColor(0, 0, 0, 0);
-  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
   gl.enable(gl.DEPTH_TEST);
   gl.disable(gl.BLEND);
+  gl.clearColor(0.05, 0.08, 0.14, 1);
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
   if (!state.run) return;
 
   const frame = state.t * 1000;
   const cur = sampleAt(state.run, frame);
   if (!cur) return;
-  const carPos = cur.pos;
-  const ang = headingAt(state.run, frame);
-  const fwd = [Math.cos(ang), 0, Math.sin(ang)];
+  const showGhostCar = state.showGhost && state.bestData && state.runMeta && state.best && state.runMeta.id !== state.best.id;
+  const g = showGhostCar ? sampleAt(state.bestData, frame) : null;
 
-  if (state.view === "top") {
-    camPos = [carPos[0] + 0.05, carPos[1] + 30, carPos[2] + 0.05];
-    camTarget = [carPos[0], carPos[1], carPos[2]];
-  } else {
-    camPos = [carPos[0] - fwd[0] * state.cam.dist, carPos[1] + 7.4, carPos[2] - fwd[2] * state.cam.dist];
-    camTarget = [carPos[0] + fwd[0] * 7, carPos[1] + 1.2, carPos[2] + fwd[2] * 7];
-  }
-  const proj = m4.perspective((58 * Math.PI) / 180, w / h, 0.4, 1400);
-  const vp = m4.mul(proj, m4.lookAt(camPos, camTarget, [0, 1, 0]));
-  drawMesh(trackMesh, m4.ident(), vp);
-  drawMesh(markerMesh, m4.ident(), vp);
-
-  if (state.showGhost && state.bestData && state.runMeta && state.best && state.runMeta.id !== state.best.id) {
-    const g = sampleAt(state.bestData, frame);
-    if (g) {
-      gl.enable(gl.BLEND);
-      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-      gl.depthMask(false);
-      drawMesh(carMesh, m4.fromPosQuatScale(g.pos, g.quat, [1, 1, 1]), vp, [0.45, 0.85, 1.1], 0.34);
-      gl.depthMask(true);
-      gl.disable(gl.BLEND);
+  const aspect = canvas.width / Math.max(1, canvas.height);
+  const proj = m4.perspective(Math.PI / 3, aspect, 0.5, 2500);
+  let view;
+  if (state.view === "chase") {
+    const fwd = forwardFromQuat(cur.quat);
+    const hLen = Math.hypot(fwd[0], fwd[2]) || 1;
+    const fx = fwd[0] / hLen, fz = fwd[2] / hLen;
+    if (!camInit) {
+      camFwd = [fx, 0, fz];
+      camInit = true;
+    } else {
+      const hLerp = 1 - Math.exp(-14 * lastDt);
+      camFwd[0] += (fx - camFwd[0]) * hLerp;
+      camFwd[2] += (fz - camFwd[2]) * hLerp;
+      const nLen = Math.hypot(camFwd[0], camFwd[2]) || 1;
+      camFwd[0] /= nLen; camFwd[2] /= nLen;
     }
+    const eye = [cur.pos[0] - camFwd[0] * 10.5, cur.pos[1] + 4.4, cur.pos[2] - camFwd[2] * 10.5];
+    const target = [cur.pos[0] + camFwd[0] * 4.5, cur.pos[1] + 1.2, cur.pos[2] + camFwd[2] * 4.5];
+    view = m4.lookAt(eye, target, [0, 1, 0]);
+  } else {
+    let tx = cur.pos[0], ty = cur.pos[1] + 0.8, tz = cur.pos[2];
+    if (g) {
+      const dx = g.pos[0] - cur.pos[0], dy = g.pos[1] - cur.pos[1], dz = g.pos[2] - cur.pos[2];
+      if (dx * dx + dy * dy + dz * dz < 1600) {
+        tx = (cur.pos[0] + g.pos[0]) * 0.5;
+        ty = (cur.pos[1] + g.pos[1]) * 0.5 + 0.8;
+        tz = (cur.pos[2] + g.pos[2]) * 0.5;
+      }
+    }
+    const oLerp = 1 - Math.exp(-12 * lastDt);
+    orbitTarget[0] += (tx - orbitTarget[0]) * oLerp;
+    orbitTarget[1] += (ty - orbitTarget[1]) * oLerp;
+    orbitTarget[2] += (tz - orbitTarget[2]) * oLerp;
+    const ex = orbitTarget[0] + state.cam.dist * Math.cos(state.cam.pitch) * Math.sin(state.cam.yaw);
+    const ey = orbitTarget[1] + state.cam.dist * Math.sin(state.cam.pitch);
+    const ez = orbitTarget[2] + state.cam.dist * Math.cos(state.cam.pitch) * Math.cos(state.cam.yaw);
+    view = m4.lookAt([ex, ey, ez], orbitTarget, [0, 1, 0]);
   }
-  drawMesh(carMesh, m4.fromPosQuatScale(carPos, cur.quat, [1, 1, 1]), vp);
+
+  const vp = m4.mul(proj, view);
+  const ident = m4.ident();
+  drawMesh(trackMesh, ident, vp, 1.0, gl.TRIANGLES);
+  if (primaryTrailMesh) drawMesh(primaryTrailMesh, ident, vp, 1.0, gl.LINE_STRIP);
+  if (showGhostCar && ghostTrailMesh) drawMesh(ghostTrailMesh, ident, vp, 1.0, gl.LINE_STRIP);
+
+  // Primary F1 car
+  drawMesh(carMesh, m4.fromPosQuatScale(cur.pos, cur.quat, [1, 1, 1]), vp, 1.0, gl.TRIANGLES);
+
+  // Translucent cyan halo ghost car (matches local viewer)
+  if (g) {
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.depthFunc(gl.LEQUAL);
+    gl.depthMask(false);
+    drawMesh(ghostMesh, m4.fromPosQuatScale(g.pos, g.quat, [1.06, 1.06, 1.06]), vp, 0.62, gl.TRIANGLES);
+    gl.depthMask(true);
+    gl.depthFunc(gl.LESS);
+    gl.disable(gl.BLEND);
+  }
   gl.bindVertexArray(null);
 }
 
@@ -634,6 +688,7 @@ let last = performance.now();
 function tick(now) {
   const dt = Math.min(0.1, (now - last) / 1000);
   last = now;
+  lastDt = dt;
   if (state.playing && state.run) {
     state.t += dt * state.rate;
     if (state.t >= state.run.duration) { state.t = state.run.duration; setPlaying(false); }
@@ -651,8 +706,8 @@ function render() {
     $("statContact").textContent = `${cur.contact}/4`;
   }
   renderHeader();
-  if (state.view === "top" || state.showGhost) drawMap();
-  if (state.view === "chase") draw3D();
+  if (state.view === "top") drawMap();
+  else draw3D();
   drawTimeline();
   if (state.runMeta) renderSolver();
 }
@@ -663,16 +718,17 @@ function setPlaying(p) {
 }
 
 function setView(v) {
-  state.view = v;
-  document.querySelectorAll(".views button").forEach((b) => b.classList.toggle("on", b.dataset.view === v));
-  $("map").classList.toggle("hidden", v === "chase");
-  $("gl").classList.toggle("hidden", v === "top");
-  if (v === "ghost") {
-    state.showGhost = true;
-    state.view = "chase";
-    $("gl").classList.remove("hidden");
-    $("map").classList.add("hidden");
+  if (v === "orbit" && state.run) {
+    const cur = sampleAt(state.run, state.t * 1000);
+    if (cur) orbitTarget = cur.pos.slice();
   }
+  state.view = v;
+  document.querySelectorAll(".views button").forEach((b) => {
+    if (b.dataset.view === "ghost") b.classList.toggle("on", state.showGhost);
+    else b.classList.toggle("on", b.dataset.view === v);
+  });
+  $("map").classList.toggle("hidden", v !== "top");
+  $("gl").classList.toggle("hidden", v === "top");
 }
 
 // ---------------------------------------------------------------- selection
@@ -691,6 +747,8 @@ async function selectRun(meta) {
   state.run.totalFrames = meta.timeMs ?? (n ? state.run.samples[(n - 1) * STRIDE] : 0);
   state.run.duration = state.run.totalFrames / 1000;
   state.t = 0;
+  camInit = false;
+  primaryTrailMesh = buildTrailMesh(state.run, [1.0, 0.35, 0.2], 0.22);
   if (state.trackId !== meta.track) {
     state.trackId = meta.track;
     state.trackGeom = await loadJson(`${DATA}/tracks/${meta.track}.json`);
@@ -713,6 +771,7 @@ async function init() {
   const bestMeta = finished[0] || state.runs[0];
   state.best = bestMeta;
   state.bestData = await loadJson(`${DATA}/runs/${bestMeta.id}.json`);
+  ghostTrailMesh = buildTrailMesh(state.bestData, [0.15, 0.92, 1.0], 0.28);
   state.trackId = bestMeta.track;
   state.trackGeom = await loadJson(`${DATA}/tracks/${bestMeta.track}.json`);
   state.mapPaths = buildMapPaths(state.trackGeom, state.bestData);
@@ -742,12 +801,10 @@ $("allTracks").onclick = () => { state.trackId = null; renderTracks(); renderRun
 document.querySelectorAll(".views button").forEach((b) => {
   b.onclick = () => {
     if (b.dataset.view === "ghost") {
-      state.showGhost = !state.showGhost || state.view === "top";
+      state.showGhost = !state.showGhost;
       b.classList.toggle("on", state.showGhost);
-      if (state.showGhost && state.view === "top") setView("chase");
       return;
     }
-    document.querySelectorAll('.views button[data-view="ghost"]').forEach((g) => g.classList.toggle("on", state.showGhost));
     setView(b.dataset.view);
   };
 });
@@ -764,19 +821,25 @@ window.addEventListener("pointerup", () => { dragging = false; });
 window.addEventListener("pointermove", (e) => { if (dragging) scrubTo(e.clientX); });
 window.addEventListener("keydown", (e) => {
   if (e.code === "Space") { e.preventDefault(); $("play").click(); }
-  if (e.code === "ArrowRight") state.t = Math.min(state.run?.duration ?? 0, state.t + 0.5);
-  if (e.code === "ArrowLeft") state.t = Math.max(0, state.t - 0.5);
+  if (e.code === "ArrowRight") state.t = Math.min(state.run?.duration ?? 0, state.t + 0.05);
+  if (e.code === "ArrowLeft") state.t = Math.max(0, state.t - 0.05);
+  if (e.key === "c" || e.key === "C") setView(state.view === "chase" ? "orbit" : "chase");
+  if (e.key === "r" || e.key === "R") { state.t = 0; setPlaying(true); }
 });
 let orbit = null;
-canvas.addEventListener("pointerdown", (e) => { orbit = { x: e.clientX, y: e.clientY }; });
+canvas.addEventListener("pointerdown", (e) => {
+  if (state.view === "chase") setView("orbit");
+  orbit = { x: e.clientX, y: e.clientY };
+});
 window.addEventListener("pointerup", () => { orbit = null; });
 window.addEventListener("pointermove", (e) => {
-  if (!orbit || state.view !== "chase") return;
-  state.cam.yaw += (e.clientX - orbit.x) * 0.006;
+  if (!orbit || state.view !== "orbit") return;
+  state.cam.yaw -= (e.clientX - orbit.x) * 0.007;
+  state.cam.pitch = Math.max(0.08, Math.min(1.48, state.cam.pitch + (e.clientY - orbit.y) * 0.007));
   orbit = { x: e.clientX, y: e.clientY };
 });
 canvas.addEventListener("wheel", (e) => {
-  state.cam.dist = Math.min(60, Math.max(5, state.cam.dist + e.deltaY * 0.02));
+  state.cam.dist = Math.max(8, Math.min(400, state.cam.dist * (1 + e.deltaY * 0.001)));
   e.preventDefault();
 }, { passive: false });
 

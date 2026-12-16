@@ -211,15 +211,16 @@
         <div class="note" id="headNote"></div>
       </div>
       <div class="views">
-        <button data-view="top" class="on">Top</button>
-        <button data-view="chase">Chase</button>
-        <button data-view="ghost">Ghost</button>
+        <button data-view="top">Top</button>
+        <button data-view="chase" class="on">Chase</button>
+        <button data-view="orbit">Orbit</button>
+        <button data-view="ghost" class="on">Ghost</button>
       </div>
     </div>
 
     <div class="viewport">
-      <canvas id="map"></canvas>
-      <canvas id="gl" class="hidden"></canvas>
+      <canvas id="map" class="hidden"></canvas>
+      <canvas id="gl"></canvas>
       <div class="scrim"></div>
       <div class="speed-block">
         <div class="num" id="speedNum">0.0</div>
@@ -242,10 +243,10 @@
           <button id="nextCp" aria-label="Next checkpoint"><svg viewBox="0 0 12 12" fill="currentColor"><path d="M8.4 2H10v8H8.4zM2 2.4v7.2L7.4 6z"/></svg></button>
           <span class="readout"><span id="tNow">0.000</span><span class="dim"> / <span id="tTotal">—</span> s</span> <span class="dim">F <span id="fNow">0</span></span></span>
           <select class="rate" id="rate">
-            <option value="0.1">0.1×</option>
             <option value="0.25">0.25×</option>
-            <option value="0.5" selected>0.5×</option>
-            <option value="1">1×</option>
+            <option value="0.5">0.5×</option>
+            <option value="1" selected>1×</option>
+            <option value="2">2×</option>
           </select>
         </div>
       </div>
