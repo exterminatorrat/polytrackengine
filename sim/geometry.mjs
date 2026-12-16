@@ -230,8 +230,9 @@ export class TrackRaycaster {
  * then smooths and uniformly resamples the 3D centerline.
  */
 export class TrackCenterline {
-  constructor(track, partMetaById, spacing = 2.0) {
+  constructor(track, partMetaById, spacing = 2.0, { minUpArea = 8.0 } = {}) {
     this.spacing = spacing;
+    this.minUpArea = minUpArea;
     const nodes = [];
 
     // Extract centroid of upward-facing collision triangles for each drivable part
@@ -295,7 +296,7 @@ export class TrackCenterline {
       // Skip tiny decorative parts (signs/pillars) unless they are start/checkpoint/finish
       const isSpecial =
         meta.detector != null || meta.startOffset != null;
-      if (!isSpecial && upArea < 8.0) continue;
+      if (!isSpecial && upArea < this.minUpArea) continue;
 
       const cx = upArea > 0 ? sx / upArea : ox;
       const cy = upArea > 0 ? sy / upArea : oy;
