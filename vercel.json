@@ -1,6 +1,5 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "buildCommand": "node scripts/build_site.mjs",
   "outputDirectory": "site",
   "cleanUrls": true,
   "headers": [
