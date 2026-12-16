@@ -241,6 +241,18 @@ node scripts/tas/mp_pwm_s4.mjs replays/summer1_wr_latest.replay 18480 10 180 16 
 npm run viewer -- replays/summer1_wr_21.904s.replay --ghost replays/summer1_wr_21.939s.replay --track summer1
 ```
 
+### 6. Play a Replay in the Real Game on kodub.com
+
+```bash
+node scripts/play_polytrack_tas.mjs replays/summer1_wr_21.904s.replay --port 4174
+```
+
+`www.kodub.com/apps/polytrack` just embeds `app-polytrack.kodub.com/0.6.3/`, so this launcher opens the live site in Chrome, injects [`scripts/tas/kodub_tas_client.js`](scripts/tas/kodub_tas_client.js) into the game frame before it boots, and hosts a local replay API on `127.0.0.1:4174`. The client hands your replay to the game's own simulation worker as the player car's recording and suppresses the live control stream, so the shipped engine steps the run one frame per millisecond in its own worker — frame-locked and independent of animation timing — with the real renderer, camera, HUD, checkpoint timers and finish detection.
+
+- Load a track and the replay plays itself; `_` then `+` (or `Ctrl+Shift+=`, or the TAS pill) restarts it, and `Esc` hands the car back to manual driving.
+- The TAS pill lists every replay in `replays/`; picking one loads and runs it immediately.
+- Playback uses a dedicated Chrome profile at `~/.capy/work/polytrack-tas-chrome`, so the personal best, ghost and leaderboard data the game records for these runs stay out of your normal browser profile. Use `--manual` to open the site armed only on demand.
+
 ---
 
 ## Repository Layout
@@ -269,6 +281,7 @@ polytrackengine/
 ├── scripts/
 │   ├── fetch_polytrack.mjs     # Local PolyTrack 0.6.3 asset fetcher & collision mesh extractor
 │   ├── viewer.mjs              # Standalone 3D WebGL2 replay & ghost comparison server
+│   ├── play_polytrack_tas.mjs  # 1:1 replay playback inside the real game on kodub.com
 │   └── tas/                    # Multi-process beam search, frame shredders, surgery & ΣΔ-PWM optimizers
 ├── replays/                    # Verified WR & split .replay artifacts (up to 21.904s Summer 1)
 └── tests/                      # Pytest suite covering env, PPO, IQN, bruteforce, and phases 4–6
