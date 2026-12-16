@@ -9,7 +9,8 @@
     "bench:sim": "node sim/benchmark.mjs",
     "viewer": "node scripts/viewer.mjs",
     "site": "node scripts/build_site.mjs",
-    "site:serve": "node scripts/build_site.mjs && npx --yes serve site -l 4180"
+    "site:serve": "node scripts/build_site.mjs && npx --yes serve site -l 4180",
+    "build": "node -e \"console.log('site/ is prebuilt; nothing to compile')\""
   },
   "engines": {
     "node": "22.x"
