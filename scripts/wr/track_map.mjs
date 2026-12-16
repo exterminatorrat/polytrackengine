@@ -112,7 +112,15 @@ if (import.meta.url === `file://${process.argv[1]}`) {
 
   const sim = await PolyTrackSim.create(ASSET_DIR);
   const track = sim.loadTrackFile(path.join(ASSET_DIR, `tracks/official/${trackName}.track`));
-  const tris = drivableTriangles(sim, track, onlyIds);
+  let tris = drivableTriangles(sim, track, onlyIds);
+  const band = argOf("yband", null);
+  if (band) {
+    const [lo, hi] = band.split(",").map(Number);
+    tris = tris.filter(([a, b, c]) => {
+      const y = (a[1] + b[1] + c[1]) / 3;
+      return y >= lo && y <= hi;
+    });
+  }
 
   let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity, minY = Infinity, maxY = -Infinity;
   for (const [a, b, c] of tris) for (const v of [a, b, c]) {

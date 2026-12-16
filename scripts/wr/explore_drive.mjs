@@ -26,6 +26,7 @@ export const DEFAULT_PARAMS = {
   brakeClear: 0.42,   // brake when forward clearance < brakeClear * speed (s)
   pwmQ: 4,
   biasStraight: 0.35, // pull back toward the current heading
+  gateWeight: 0.0,    // >0 steers the corridor follower toward the next gate
   keepSpeed: 1.0,
 };
 
@@ -39,6 +40,7 @@ export async function exploreLap(sim, track, raycaster, params = {}, opts = {}) 
   const maxFrames = Math.round((opts.maxSec ?? 90) * 1000);
   const floorY = track.bounds.min.y * 5 + 0.22;
   let s = null, err = 0, dir = 0, prevDir = 0;
+  let stuckFor = 0, recoverUntil = 0, recoverPhase = 0;
   let fin = -1, finV = 0, minY = Infinity, travelled = 0, cp = 0;
   let px = track.startTransform.position.x, py = track.startTransform.position.y, pz = track.startTransform.position.z;
   const trace = [];
@@ -47,6 +49,16 @@ export async function exploreLap(sim, track, raycaster, params = {}, opts = {}) 
     const quat = s ? s.quaternion : track.startTransform.quaternion;
     const v = s ? s.speedKmh / 3.6 : 0;
     const x = s ? s.position.x : px, y = s ? s.position.y : py, z = s ? s.position.z : pz;
+
+    // direction to the next gate, in the car's frame
+    const gate = opts.gateAt ? opts.gateAt(cp) : null;
+    let gateLocalAngle = 0, gateDist = 0;
+    if (gate) {
+      const dxg = gate.x - x, dzg = gate.z - z;
+      const wg = applyInvQuat(dxg, 0, dzg, { x: -quat.x, y: -quat.y, z: -quat.z, w: quat.w });
+      gateLocalAngle = Math.atan2(wg[0], wg[2]);
+      gateDist = Math.hypot(dxg, dzg);
+    }
 
     // sample the corridor in the car's own frame
     let bestAngle = 0, bestScore = -Infinity, front = Infinity;
@@ -64,8 +76,35 @@ export async function exploreLap(sim, track, raycaster, params = {}, opts = {}) 
       const dist = d < 0 ? p.maxRange : d;
       if (deg === 0) front = dist;
       const straight = Math.cos(rad);
-      const score = dist * (1 - p.biasStraight + p.biasStraight * Math.max(0, straight)) - Math.abs(deg) * 0.06;
+      let score = dist * (1 - p.biasStraight + p.biasStraight * Math.max(0, straight)) - Math.abs(deg) * 0.06;
+      if (p.gateWeight > 0 && gate) {
+        let diff = rad - gateLocalAngle;
+        while (diff > Math.PI) diff -= 2 * Math.PI;
+        while (diff < -Math.PI) diff += 2 * Math.PI;
+        score -= p.gateWeight * Math.abs(diff) * 10;
+      }
       if (score > bestScore) { bestScore = score; bestAngle = rad; }
+    }
+
+    if (s && s.speedKmh < 6 && f > 200) stuckFor++; else stuckFor = 0;
+    if (stuckFor > 250 && recoverUntil <= f) {
+      recoverPhase++;
+      recoverUntil = f + (recoverPhase % 2 === 1 ? 400 : 650);
+      stuckFor = 0;
+    }
+    if (recoverUntil > f) {
+      const reversing = recoverPhase % 2 === 1;
+      const wiggle = Math.floor((recoverUntil - f) / 110) % 2 === 0;
+      const c = reversing
+        ? { up: false, down: true, left: wiggle, right: !wiggle, reset: false }
+        : { up: true, down: false, left: wiggle, right: !wiggle, reset: false };
+      rec.recordFrame(c);
+      s = sim.step(carId, c, 1);
+      travelled += 0.5;
+      if (s.position.y < minY) minY = s.position.y;
+      if (s.nextCheckpointIndex > cp) cp = s.nextCheckpointIndex;
+      if (hasFinished(s)) { fin = f + 1; finV = s.speedKmh; break; }
+      continue;
     }
 
     const u = Math.max(-1, Math.min(1, p.steerGain * bestAngle * 8));
@@ -101,7 +140,15 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const sim = await PolyTrackSim.create(ASSET_DIR);
   const track = sim.loadTrackFile(path.join(ASSET_DIR, `tracks/official/${trackName}.track`));
   const raycaster = new TrackRaycaster(track, sim.partMetaById);
-  const r = await exploreLap(sim, track, raycaster, params, { maxSec });
+  const wpArg = argOf("waypoints", null);
+  const waypoints = wpArg
+    ? wpArg.split(";").map((w) => {
+        const [x, y, z] = w.split(",").map(Number);
+        return { x, y, z };
+      })
+    : [...track.checkpoints, ...track.finishes];
+  const gateAt = (i) => waypoints[Math.min(i, waypoints.length - 1)];
+  const r = await exploreLap(sim, track, raycaster, params, { maxSec, gateAt });
   console.log(JSON.stringify({
     track: trackName, finished: r.fin > 0, timeS: r.fin > 0 ? +(r.fin / 1000).toFixed(3) : null,
     finSpeedKmh: Math.round(r.finV), travelledM: Math.round(r.travelled), checkpoints: r.cp,
