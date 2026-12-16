@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { DRACOLoader } from "three/addons/loaders/DRACOLoader.js";
 
 const DATA = "./data";
 const MODELS = "./models";
@@ -534,7 +535,10 @@ const camera = new THREE.PerspectiveCamera(60, 1, 0.4, 2600);
   scene.add(mtnGroup);
 })();
 
+const dracoLoader = new DRACOLoader();
+dracoLoader.setDecoderPath("./draco/");
 const gltfLoader = new GLTFLoader();
+gltfLoader.setDRACOLoader(dracoLoader);
 const SCENE_TO_GLB = {
   Blocks: "blocks.glb",
   Pillar: "pillar.glb",

@@ -225,6 +225,14 @@ async function main() {
   for (const f of fs.readdirSync(srcModelsDir)) {
     if (f.endsWith(".glb")) fs.copyFileSync(path.join(srcModelsDir, f), path.join(MODELS_OUT_DIR, f));
   }
+  const dracoOutDir = path.join(REPO, "site/draco");
+  const srcDracoDir = path.join(VENDOR_DIR, "lib/draco");
+  if (fs.existsSync(srcDracoDir)) {
+    fs.mkdirSync(dracoOutDir, { recursive: true });
+    for (const f of fs.readdirSync(srcDracoDir)) {
+      fs.copyFileSync(path.join(srcDracoDir, f), path.join(dracoOutDir, f));
+    }
+  }
   const visualTable = extractPartVisualTable(VENDOR_DIR);
 
   let userManifest = [];
