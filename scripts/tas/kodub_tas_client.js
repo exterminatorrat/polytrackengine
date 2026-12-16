@@ -23,7 +23,7 @@
   const state = {
     replay: typeof BOOT.replay === "string" ? BOOT.replay : null,
     replayName: BOOT.replayName || null,
-    armed: BOOT.autoArm !== false,
+    armed: BOOT.autoArm !== false && typeof BOOT.replay === "string",
     active: false,
     sim: null,
     playerCarId: null,
@@ -204,6 +204,10 @@
     #tas-panel .replays button { all: unset; display: block; width: 100%; padding: 4px 6px; border-radius: 6px; cursor: pointer; color: #d1d5db; font: inherit; }
     #tas-panel .replays button:hover { background: rgba(255,255,255,.08); color: #fff; }
     #tas-panel .replays .current { color: #22c55e; }
+    #tas-panel .load { all: unset; display: block; width: 100%; box-sizing: border-box; margin-top: 9px; padding: 6px 8px; border-radius: 8px;
+      text-align: center; cursor: pointer; color: #e5e7eb; background: rgba(255,255,255,.07); border: 1px solid rgba(255,255,255,.14); }
+    #tas-panel .load:hover { background: rgba(255,255,255,.13); color: #fff; }
+    #tas-file { display: none; }
     #tas-panel .hint { margin-top: 8px; border-top: 1px solid rgba(255,255,255,.1); padding-top: 7px; color: #6b7280; font-size: 11px; }
     #tas-toast { bottom: 96px; left: 50%; transform: translateX(-50%); padding: 8px 14px; border-radius: 999px; background: rgba(15,17,21,.9);
       border: 1px solid rgba(255,255,255,.14); opacity: 0; transition: opacity .2s; pointer-events: none; }
@@ -235,15 +239,43 @@
       <div class="time" id="tas-time">0:00.000</div>
       <div class="row meta"><span id="tas-speed">0 km/h</span><span id="tas-frames">frame 0</span></div>
       <div class="row meta"><span id="tas-mode"></span><span>1000 Hz</span></div>
+      <button class="load" id="tas-load">Load .replay…</button>
+      <input type="file" id="tas-file" accept=".replay,text/plain">
       <div class="replays" id="tas-replays"></div>
-      <div class="hint">\`_\` then \`+\` restart · Esc manual</div>`;
+      <div class="hint">\`_\` then \`+\` restart · Esc manual · drop a .replay anywhere</div>`;
     panel.addEventListener("click", (event) => event.stopPropagation());
     panel.addEventListener("pointerdown", (event) => event.stopPropagation());
     document.body.appendChild(panel);
 
+    const fileInput = document.getElementById("tas-file");
+    document.getElementById("tas-load").addEventListener("click", () => fileInput.click());
+    fileInput.addEventListener("change", () => {
+      const file = fileInput.files && fileInput.files[0];
+      if (file) readReplayFile(file);
+      fileInput.value = "";
+    });
+
     toastEl = document.createElement("div");
     toastEl.id = "tas-toast";
     document.body.appendChild(toastEl);
+
+    window.addEventListener("dragover", (event) => {
+      if (draggedReplay(event)) event.preventDefault();
+    });
+    window.addEventListener("drop", (event) => {
+      const file = draggedReplay(event);
+      if (!file) return;
+      event.preventDefault();
+      event.stopPropagation();
+      readReplayFile(file);
+    });
+    window.addEventListener("paste", (event) => {
+      const text = event.clipboardData && event.clipboardData.getData("text");
+      if (text && /^[A-Za-z0-9_-]{40,}$/.test(text.trim())) {
+        event.preventDefault();
+        loadReplayText(text, "pasted replay");
+      }
+    });
 
     document.addEventListener("click", () => panel.classList.remove("open"));
     render();
@@ -273,13 +305,32 @@
     return `${minutes}:${String(seconds).padStart(2, "0")}.${String(millis).padStart(3, "0")}`;
   }
 
+  function draggedReplay(event) {
+    const files = event.dataTransfer && event.dataTransfer.files;
+    if (!files) return null;
+    for (const file of files) if (file.name.endsWith(".replay")) return file;
+    return null;
+  }
+
+  async function readReplayFile(file) {
+    try {
+      loadReplayText(await file.text(), file.name);
+    } catch {
+      toast(`Could not read ${file.name}`);
+    }
+  }
+
+  function loadReplayText(text, name) {
+    window.__polytrackTas.load(String(text).trim(), name);
+  }
+
   let listToken = 0;
   async function refreshReplayList() {
     const box = document.getElementById("tas-replays");
     if (!box) return;
     const token = ++listToken;
     if (!API) {
-      box.innerHTML = `<button class="current">${escapeHtml(state.replayName || "no replay")}</button>`;
+      box.textContent = "launcher not serving; load a file instead";
       return;
     }
     box.textContent = "loading replays…";
@@ -287,7 +338,7 @@
     try {
       items = await (await fetch(`${API}/api/replays`, { mode: "cors" })).json();
     } catch {
-      if (token === listToken) box.textContent = "replay list unavailable (launcher not serving)";
+      if (token === listToken) box.textContent = "launcher not serving; load a file instead";
       return;
     }
     if (token !== listToken || !document.body.contains(box)) return;
@@ -310,10 +361,6 @@
       });
       box.appendChild(button);
     }
-  }
-
-  function escapeHtml(text) {
-    return String(text).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
   }
 
   let toastTimer = null;
