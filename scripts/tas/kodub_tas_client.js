@@ -239,7 +239,7 @@
       <div class="time" id="tas-time">0:00.000</div>
       <div class="row meta"><span id="tas-speed">0 km/h</span><span id="tas-frames">frame 0</span></div>
       <div class="row meta"><span id="tas-mode"></span><span>1000 Hz</span></div>
-      <button class="load" id="tas-load">Load .replay…</button>
+      <button class="load" id="tas-load" title="Pick a .replay file from disk">Load .replay file…</button>
       <input type="file" id="tas-file" accept=".replay,text/plain">
       <div class="replays" id="tas-replays"></div>
       <div class="hint">\`_\` then \`+\` restart · Esc manual · drop a .replay anywhere</div>`;
@@ -329,16 +329,19 @@
     const box = document.getElementById("tas-replays");
     if (!box) return;
     const token = ++listToken;
+    // Without a running launcher there is no replay folder to list; the file loader covers that case,
+    // so the list stays out of the way instead of reporting a missing server.
     if (!API) {
-      box.textContent = "launcher not serving; load a file instead";
+      box.style.display = "none";
       return;
     }
+    box.style.display = "";
     box.textContent = "loading replays…";
     let items;
     try {
       items = await (await fetch(`${API}/api/replays`, { mode: "cors" })).json();
     } catch {
-      if (token === listToken) box.textContent = "launcher not serving; load a file instead";
+      if (token === listToken) box.style.display = "none";
       return;
     }
     if (token !== listToken || !document.body.contains(box)) return;
