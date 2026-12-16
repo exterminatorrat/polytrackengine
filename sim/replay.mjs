@@ -18,7 +18,7 @@ function encodeToggleArray(frames) {
   return buf;
 }
 
-function decodeToggleArray(buf, offset) {
+function decodeToggleArray(buf, offset, accumulate = true) {
   if (offset + 3 > buf.length) return null;
   const len = buf[offset] | (buf[offset + 1] << 8) | (buf[offset + 2] << 16);
   const nextOffset = offset + 3 + 3 * len;
@@ -27,7 +27,7 @@ function decodeToggleArray(buf, offset) {
   for (let i = 0; i < len; i++) {
     const off = offset + 3 + 3 * i;
     const delta = buf[off] | (buf[off + 1] << 8) | (buf[off + 2] << 16);
-    frames[i] = i === 0 ? delta : frames[i - 1] + delta;
+    frames[i] = accumulate && i > 0 ? frames[i - 1] + delta : delta;
   }
   return { frames, nextOffset };
 }
@@ -91,6 +91,22 @@ export class ReplayRecorder {
     const toggles = {};
     for (const k of ["up", "right", "down", "left", "reset"]) {
       const decoded = decodeToggleArray(raw, off);
+      if (!decoded) throw new Error(`Failed to decode replay channel: ${k}`);
+      toggles[k] = decoded.frames;
+      off = decoded.nextOffset;
+    }
+    return toggles;
+  }
+
+  // Pre-2026-12-13 replays in this repo stored absolute toggle frames instead of PolyTrack's
+  // deltas. The game cannot read them, but saved work still can, so keep a decoder for them.
+  static deserializeLegacy(str) {
+    const b64 = str.replace(/-/g, "+").replace(/_/g, "/");
+    const raw = new Uint8Array(zlib.inflateSync(Buffer.from(b64, "base64")));
+    let off = 0;
+    const toggles = {};
+    for (const k of ["up", "right", "down", "left", "reset"]) {
+      const decoded = decodeToggleArray(raw, off, false);
       if (!decoded) throw new Error(`Failed to decode replay channel: ${k}`);
       toggles[k] = decoded.frames;
       off = decoded.nextOffset;
