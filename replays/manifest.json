@@ -97,5 +97,23 @@
     "campaign": "sigma-delta-cmaes",
     "seed": "summer2_wr_17.647s.replay",
     "notes": "gates 8736/10770/17644 ms, minY 10.32, improved 3 ms"
+  },
+  {
+    "file": "summer2_wr_17.641s.replay",
+    "track": "summer2",
+    "timeMs": 17641,
+    "kind": "wr",
+    "campaign": "sigma-delta-cmaes",
+    "seed": "summer2_wr_17.644s.replay",
+    "notes": "gates 8736/10770/17641 ms, minY 10.32, improved 3 ms"
+  },
+  {
+    "file": "summer2_wr_17.634s.replay",
+    "track": "summer2",
+    "timeMs": 17634,
+    "kind": "wr",
+    "campaign": "sigma-delta-cmaes",
+    "seed": "summer2_wr_17.641s.replay",
+    "notes": "gates 8736/10770/17634 ms, minY 10.32, improved 7 ms"
   }
 ]
