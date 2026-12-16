@@ -8,6 +8,14 @@
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://esm.sh/three@0.170.0",
+    "three/addons/": "https://esm.sh/three@0.170.0/examples/jsm/"
+  }
+}
+</script>
 <style>
   :root {
     --color-paper: #FFFFFF;
@@ -109,7 +117,9 @@
   .stage { display: flex; flex-direction: column; min-width: 0; background: var(--color-asphalt); }
   .stage-head {
     display: flex; justify-content: space-between; align-items: flex-start;
-    padding: 14px 20px 0; color: #fff; flex: none;
+    padding: 14px 20px 10px; color: #fff; flex: none;
+    background: var(--color-asphalt);
+    border-bottom: 1px solid #1E222A;
   }
   .head-l .eyebrow {
     font-family: var(--font-mono); font-size: 10px; letter-spacing: .12em;
@@ -147,8 +157,49 @@
     position: absolute; right: 24px; bottom: 20px; display: flex; gap: 28px; pointer-events: none;
   }
   .stat-block div { text-align: right; }
-  .stat-block .k { font-family: var(--font-mono); font-size: 9px; letter-spacing: .12em; text-transform: uppercase; color: #6D7178; }
-  .stat-block .v { font-family: var(--font-mono); font-size: 12px; color: #E8E9EB; margin-top: 3px; }
+  .stat-block .k { font-family: var(--font-mono); font-size: 9px; letter-spacing: .12em; text-transform: uppercase; color: #A6ACB8; }
+  .stat-block .v { font-family: var(--font-mono); font-size: 12px; color: #FFFFFF; margin-top: 3px; }
+
+  /* ---------------- car customizer drawer ---------------- */
+  .customizer {
+    position: absolute; top: 14px; right: 16px; width: 248px; z-index: 20;
+    background: rgba(16, 19, 26, 0.92); backdrop-filter: blur(10px);
+    border: 1px solid rgba(255,255,255,0.14); color: #F2F4F8;
+    padding: 12px 14px; font-family: var(--font-mono); font-size: 10px;
+    display: flex; flex-direction: column; gap: 10px;
+  }
+  .customizer.hidden { display: none; }
+  .cust-head {
+    display: flex; justify-content: space-between; align-items: center;
+    text-transform: uppercase; letter-spacing: .12em; color: #9DA4B2;
+    border-bottom: 1px solid rgba(255,255,255,0.1); padding-bottom: 8px;
+  }
+  .cust-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .cust-field { display: flex; flex-direction: column; gap: 4px; }
+  .cust-field label { text-transform: uppercase; letter-spacing: .08em; color: #8E95A4; font-size: 9px; }
+  .color-row {
+    display: flex; align-items: center; gap: 6px;
+    background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12);
+    padding: 3px 6px;
+  }
+  .color-row input[type="color"] {
+    width: 18px; height: 18px; border: 0; padding: 0; background: none; cursor: pointer;
+  }
+  .color-row span { font-size: 10px; color: #E4E7EE; text-transform: uppercase; }
+  .customizer select {
+    width: 100%; background: rgba(255,255,255,0.07); color: #F2F4F8;
+    border: 1px solid rgba(255,255,255,0.14); padding: 5px 6px;
+    font-family: var(--font-mono); font-size: 10px; cursor: pointer;
+  }
+  .customizer select option { background: #141820; color: #F2F4F8; }
+  .cust-actions { display: flex; gap: 6px; padding-top: 4px; }
+  .cust-actions button {
+    flex: 1; background: rgba(255,255,255,0.08); color: #E4E7EE;
+    border: 1px solid rgba(255,255,255,0.15); padding: 5px 6px;
+    font-family: var(--font-mono); font-size: 9px; letter-spacing: .08em;
+    text-transform: uppercase; cursor: pointer;
+  }
+  .cust-actions button:hover { background: var(--color-chrome); color: var(--color-graphite); border-color: var(--color-chrome); }
 
   /* ---------------- timeline ---------------- */
   .timeline {
@@ -215,12 +266,89 @@
         <button data-view="chase" class="on">Chase</button>
         <button data-view="orbit">Orbit</button>
         <button data-view="ghost" class="on">Ghost</button>
+        <button id="carCustBtn" type="button">Car</button>
       </div>
     </div>
 
     <div class="viewport">
       <canvas id="map" class="hidden"></canvas>
       <canvas id="gl"></canvas>
+      <div class="customizer hidden" id="customizer">
+        <div class="cust-head">
+          <span>Car Build</span>
+          <span style="color:#FFC300">exterminator_rat</span>
+        </div>
+        <div class="cust-grid">
+          <div class="cust-field">
+            <label>Primary</label>
+            <div class="color-row"><input type="color" id="cPrimary" value="#001bff"><span id="cPrimaryHex">#001BFF</span></div>
+          </div>
+          <div class="cust-field">
+            <label>Secondary</label>
+            <div class="color-row"><input type="color" id="cSecondary" value="#000000"><span id="cSecondaryHex">#000000</span></div>
+          </div>
+          <div class="cust-field">
+            <label>Frame</label>
+            <div class="color-row"><input type="color" id="cFrame" value="#000000"><span id="cFrameHex">#000000</span></div>
+          </div>
+          <div class="cust-field">
+            <label>Rims</label>
+            <div class="color-row"><input type="color" id="cRims" value="#001bff"><span id="cRimsHex">#001BFF</span></div>
+          </div>
+        </div>
+        <div class="cust-field">
+          <label>Pattern</label>
+          <select id="cPattern">
+            <option value="gradient" selected>Gradient (Default)</option>
+            <option value="none">Solid</option>
+            <option value="stripe">Center Stripe</option>
+            <option value="double_stripe">Double Stripe</option>
+            <option value="triple_stripe">Triple Stripe</option>
+            <option value="half">Half Split</option>
+            <option value="edge">Side Edge</option>
+            <option value="arrow">Arrow</option>
+            <option value="diamonds">Diamonds</option>
+            <option value="zigzag">Zigzag</option>
+            <option value="outline">Outline</option>
+          </select>
+        </div>
+        <div class="cust-grid">
+          <div class="cust-field">
+            <label>Rim Model</label>
+            <select id="cRimModel">
+              <option value="0">Wheel 0</option>
+              <option value="1">Wheel 1</option>
+              <option value="2">Wheel 2</option>
+              <option value="3">Wheel 3</option>
+              <option value="4">Wheel 4</option>
+              <option value="5" selected>Wheel 5 (Dish)</option>
+              <option value="6">Wheel 6</option>
+              <option value="7">Wheel 7</option>
+              <option value="8">Wheel 8</option>
+              <option value="9">Wheel 9</option>
+              <option value="10">Wheel 10</option>
+              <option value="11">Wheel 11</option>
+            </select>
+          </div>
+          <div class="cust-field">
+            <label>Exhaust</label>
+            <select id="cExhaust">
+              <option value="0">Exhaust 0 (Dual)</option>
+              <option value="1">Exhaust 1 (Side)</option>
+              <option value="2" selected>Exhaust 2 (Triple)</option>
+              <option value="3">Exhaust 3 (Quad)</option>
+              <option value="4">Exhaust 4 (Single)</option>
+              <option value="5">Exhaust 5 (Wide)</option>
+              <option value="6">Exhaust 6 (Mini)</option>
+              <option value="7">Exhaust 7 (Twin)</option>
+            </select>
+          </div>
+        </div>
+        <div class="cust-actions">
+          <button id="cReset" type="button">Default</button>
+          <button id="cRandom" type="button">Random</button>
+        </div>
+      </div>
       <div class="scrim"></div>
       <div class="speed-block">
         <div class="num" id="speedNum">0.0</div>

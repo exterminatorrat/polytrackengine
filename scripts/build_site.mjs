@@ -9,8 +9,35 @@ const REPO = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..")
 const VENDOR_DIR = path.join(REPO, "vendor/polytrack", VERSION);
 const REPLAYS_DIR = path.join(REPO, "replays");
 const OUT_DIR = path.join(REPO, "site", "data");
+const MODELS_OUT_DIR = path.join(REPO, "site", "models");
 const SAMPLE_EVERY = Number(process.env.SAMPLE_EVERY || 10);
 const MAX_RUNS = Number(process.env.MAX_RUNS || 40);
+
+function extractPartVisualTable(vendorDir) {
+  const bundlePath = path.join(vendorDir, "main.bundle.js");
+  const s = fs.readFileSync(bundlePath, "utf8");
+  const enumStart = s.indexOf('e[e.Straight=0]="Straight"');
+  const enumStr = s.slice(enumStart, s.indexOf("}(", enumStart));
+  const nameToId = {};
+  for (const m of enumStr.matchAll(/e\[e\.(\w+)=(\d+)\]/g)) nameToId[m[1]] = Number(m[2]);
+
+  const table = {};
+  const re = /new d\("[^"]+",[^,]+,s\.A\.(\w+),(\[\[.*?\]\]),/g;
+  for (const m of s.matchAll(re)) {
+    const id = nameToId[m[1]];
+    if (id === undefined) continue;
+    const raw = m[2]
+      .replace(/!0/g, "true")
+      .replace(/!1/g, "false")
+      .replace(/Math\.PI/g, String(Math.PI))
+      .replace(/new c\.Pq0\(([^)]+)\)/g, "[$1]")
+      .replace(/new c\.T20\(\)\.setFromAxisAngle\(new c\.Pq0\(([^)]+)\),([^)]+)\)/g, "{axis:[$1],angle:$2}");
+    try {
+      table[id] = Function("return " + raw)();
+    } catch {}
+  }
+  return table;
+}
 
 const r2 = (n) => Math.round(n * 100) / 100;
 
@@ -41,7 +68,7 @@ function applyQuat(vx, vy, vz, q) {
   ];
 }
 
-function extractTrackGeometry(track, partMetaById) {
+function extractTrackGeometry(track, partMetaById, visualTable) {
   const positions = [];
   const colors = [];
   const normals = [];
@@ -101,11 +128,22 @@ function extractTrackGeometry(track, partMetaById) {
   }
 
   checkpointMarkers.sort((a, b) => a.order - b.order);
+
+  const partDefs = {};
+  const partInstances = [];
+  for (const p of track.parts) {
+    if (visualTable[p.id] && !partDefs[p.id]) partDefs[p.id] = visualTable[p.id];
+    partInstances.push(p.id, p.x, p.y, p.z, p.rotationAxis, p.rotation);
+  }
+
   return {
     positions,
     normals,
     colors,
     triCount: positions.length / 9,
+    partSize: PART_SIZE,
+    partDefs,
+    partInstances,
     markers: {
       start: startMarker,
       checkpoints: checkpointMarkers.map((c) => c.pos),
@@ -182,6 +220,13 @@ async function main() {
   fs.mkdirSync(path.join(OUT_DIR, "tracks"), { recursive: true });
   fs.mkdirSync(path.join(OUT_DIR, "runs"), { recursive: true });
 
+  fs.mkdirSync(MODELS_OUT_DIR, { recursive: true });
+  const srcModelsDir = path.join(VENDOR_DIR, "models");
+  for (const f of fs.readdirSync(srcModelsDir)) {
+    if (f.endsWith(".glb")) fs.copyFileSync(path.join(srcModelsDir, f), path.join(MODELS_OUT_DIR, f));
+  }
+  const visualTable = extractPartVisualTable(VENDOR_DIR);
+
   let userManifest = [];
   const manifestPath = path.join(REPLAYS_DIR, "manifest.json");
   if (fs.existsSync(manifestPath)) {
@@ -215,7 +260,7 @@ async function main() {
     }
     if (!trackCache.has(name)) {
       const t = sim.loadTrackFile(trackPath);
-      const geom = extractTrackGeometry(t, sim.partMetaById);
+      const geom = extractTrackGeometry(t, sim.partMetaById, visualTable);
       fs.writeFileSync(path.join(OUT_DIR, "tracks", `${name}.json`), JSON.stringify(geom));
       trackCache.set(name, { track: t, geomTris: geom.triCount });
       console.log(`track ${name}: ${geom.triCount} tris`);
