@@ -1,8 +1,8 @@
 # Local PolyTrack game assets (proprietary, fetched locally)
-vendor/
+/vendor/
 
 # Training runs, checkpoints, exported replays, logs
-runs/
+/runs/
 
 # Python
 .venv/
@@ -21,3 +21,4 @@ npm-debug.log*
 .DS_Store
 .vscode/
 .idea/
+
