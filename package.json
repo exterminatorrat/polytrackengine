@@ -10,7 +10,9 @@
     "viewer": "node scripts/viewer.mjs",
     "site": "node scripts/build_site.mjs",
     "site:serve": "node scripts/build_site.mjs && npx --yes serve site -l 4180",
-    "build": "node -e \"console.log('site/ is prebuilt; nothing to compile')\""
+    "build": "node -e \"console.log('site/ is prebuilt; nothing to compile')\"",
+    "tas:live": "node scripts/play_polytrack_tas.mjs",
+    "tas:extension": "node scripts/tas/build_extension.mjs"
   },
   "engines": {
     "node": "22.x"

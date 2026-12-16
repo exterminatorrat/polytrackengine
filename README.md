@@ -241,6 +241,27 @@ node scripts/tas/mp_pwm_s4.mjs replays/summer1_wr_latest.replay 18480 10 180 16 
 npm run viewer -- replays/summer1_wr_21.904s.replay --ghost replays/summer1_wr_21.939s.replay --track summer1
 ```
 
+### 6. Play a Replay in the Real Game on kodub.com
+
+`www.kodub.com/apps/polytrack` just embeds `app-polytrack.kodub.com/0.6.3/`, so a replay can be played by the shipped client itself. [`scripts/tas/kodub_tas_client.js`](scripts/tas/kodub_tas_client.js) does the work: it hands the replay to the game's own simulation worker as the player car's recording and suppresses the live control stream, so the shipped engine steps the run one frame per millisecond in its own worker — frame-locked and independent of animation timing — with the real renderer, camera, HUD, checkpoint timers and finish detection.
+
+**In your everyday browser (Vivaldi, Chrome, Edge, Brave)** — load the client once as an unpacked extension:
+
+```bash
+npm run tas:extension     # writes dist/polytrack-tas-extension/
+```
+
+Then open `vivaldi://extensions` (`chrome://extensions`, `edge://extensions`, `brave://extensions`), turn on Developer mode, choose **Load unpacked**, and pick `dist/polytrack-tas-extension/`. On `kodub.com/apps/polytrack` a TAS pill appears in the top-right corner of the game: load a replay from the pill (or drop a `.replay` anywhere on the page, or paste one), press `_` then `+` (or `Ctrl+Shift+=`, or the pill) to play and restart it, and `Esc` to hand the car back to manual driving. No server and no separate browser window.
+
+**From a terminal** — the launcher supplies the replay up front and hosts a local replay API so the pill can list everything in `replays/`:
+
+```bash
+node scripts/play_polytrack_tas.mjs replays/summer1_wr_21.904s.replay --port 4174
+```
+
+- Load a track and the replay plays itself; `_` then `+` restarts it, `Esc` returns to manual driving, and the pill lists every replay in `replays/`.
+- The launcher drives its own browser profile (`~/.capy/work/polytrack-tas-chrome`), so personal bests and ghosts recorded for these runs stay out of your normal profile. It defaults to Chrome; pass `--chrome "/Applications/Vivaldi.app/Contents/MacOS/Vivaldi"` to use Vivaldi, and `--manual` to open the site armed only on demand.
+
 ---
 
 ## Repository Layout
@@ -269,7 +290,8 @@ polytrackengine/
 ├── scripts/
 │   ├── fetch_polytrack.mjs     # Local PolyTrack 0.6.3 asset fetcher & collision mesh extractor
 │   ├── viewer.mjs              # Standalone 3D WebGL2 replay & ghost comparison server
-│   └── tas/                    # Multi-process beam search, frame shredders, surgery & ΣΔ-PWM optimizers
+│   ├── play_polytrack_tas.mjs  # 1:1 replay playback inside the real game on kodub.com
+│   └── tas/                    # Beam search, frame shredders, ΣΔ-PWM optimizers, live TAS client & extension build
 ├── replays/                    # Verified WR & split .replay artifacts (up to 21.904s Summer 1)
 └── tests/                      # Pytest suite covering env, PPO, IQN, bruteforce, and phases 4–6
 ```
