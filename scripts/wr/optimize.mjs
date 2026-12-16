@@ -39,6 +39,8 @@ const KNOTS = Number(argOf("knots", 48));
 const PWM_Q = Number(argOf("quantum", 8));
 const SIGMA0 = Number(argOf("sigma", 0.12));
 const MODE = argOf("mode", "steer");
+// steer | throttle | both; throttle-only keeps the seed's line exactly and searches pedals,
+// which is the cheapest way to find braking that was left on the table.
 const DIMS = MODE === "both" ? KNOTS * 2 : KNOTS;
 const OUT_DIR = argOf("out", path.join(REPO, `runs/${TRACK}/opt/${Date.now()}`));
 
@@ -50,7 +52,7 @@ function controlsFor(f, dt, endSpan, u, throttle, quantum, state, seedT = null) 
   // Past the optimised window the seed drives the rest of the lap, so a section search is
   // scored on the whole lap instead of on a truncated rollout.
   if (seedT && dt >= endSpan) return ReplayRecorder.getControlsAtFrame(seedT, f);
-  if (f % quantum === 0) {
+  if (u && f % quantum === 0) {
     const pos = Math.min(1, dt / Math.max(1, endSpan));
     const n = KNOTS;
     const at = pos * (n - 1);
@@ -70,7 +72,7 @@ function controlsFor(f, dt, endSpan, u, throttle, quantum, state, seedT = null) 
   }
   // Without throttle knots the seed keeps its own pedal work, so steering-only searches do
   // not have to relearn every braking point.
-  const seedCtrl = throttle || !seedT ? null : ReplayRecorder.getControlsAtFrame(seedT, f);
+  const seedCtrl = (!throttle || !u) && seedT ? ReplayRecorder.getControlsAtFrame(seedT, f) : null;
   const gas = throttle ? state.thr > 0 : seedCtrl ? seedCtrl.up : true;
   const brake = throttle ? state.thr < 0 : seedCtrl ? seedCtrl.down : false;
   // knot value > 0 means "steer right", matching the (right - left) extraction
@@ -194,8 +196,12 @@ if (process.env.WR_OPT_WORKER === "1") {
   const baseSnap = sim0.snapshot();
 
   const seedKnots = extractKnots(seedT, START_FRAME, START_FRAME + endSpan, KNOTS);
-  const mean = MODE === "both" ? [...seedKnots.u, ...seedKnots.thr] : [...seedKnots.u];
-  const splitVec = (v) => (MODE === "both" ? [v.slice(0, KNOTS), v.slice(KNOTS)] : [v, null]);
+  const mean = MODE === "both" ? [...seedKnots.u, ...seedKnots.thr]
+    : MODE === "throttle" ? [...seedKnots.thr]
+    : [...seedKnots.u];
+  const splitVec = (v) => MODE === "both" ? [v.slice(0, KNOTS), v.slice(KNOTS)]
+    : MODE === "throttle" ? [null, v]
+    : [v, null];
 
   const [u0, t0] = splitVec(mean);
   const baseRes = evalCandidate(sim0, car0, baseSnap, START_FRAME, endSpan, u0, t0, cutoff, finishPos, null, seedT);
