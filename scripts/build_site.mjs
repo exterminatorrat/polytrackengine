@@ -302,6 +302,8 @@ async function main() {
     const ann = annotation.get(file) || {};
     const timeMs = ann.timeMs ?? timeFromName(file) ?? (res.finished ? res.finishFrames : null);
     const id = path.basename(file, ".replay");
+    fs.mkdirSync(path.join(OUT_DIR, "replays"), { recursive: true });
+    fs.writeFileSync(path.join(OUT_DIR, "replays", `${id}.replay`), raw + "\n");
     fs.writeFileSync(
       path.join(OUT_DIR, "runs", `${id}.json`),
       JSON.stringify({

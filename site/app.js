@@ -1118,6 +1118,11 @@ async function selectRun(meta) {
     await buildTrackMeshes(state.trackGeom);
   }
   $("speedPeak").textContent = `peak ${Math.round(meta.maxSpeedKmh)} km/h`;
+  const dlBtn = $("dlReplayBtn");
+  if (dlBtn) {
+    dlBtn.href = `${DATA}/replays/${encodeURIComponent(meta.id)}.replay`;
+    dlBtn.download = `${meta.id}.replay`;
+  }
   renderTracks();
   renderRuns();
   renderSplits();
