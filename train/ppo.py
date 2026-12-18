@@ -70,8 +70,11 @@ def _decode_replay_toggles(replay_str: str) -> dict[str, list[int]]:
         length = raw[off] | (raw[off + 1] << 8) | (raw[off + 2] << 16)
         off += 3
         frames = []
-        for _ in range(length):
-            frames.append(raw[off] | (raw[off + 1] << 8) | (raw[off + 2] << 16))
+        acc = 0
+        for i in range(length):
+            delta = raw[off] | (raw[off + 1] << 8) | (raw[off + 2] << 16)
+            acc = delta if i == 0 else acc + delta
+            frames.append(acc)
             off += 3
         toggles[ch] = frames
     return toggles

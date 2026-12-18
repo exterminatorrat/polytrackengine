@@ -473,13 +473,45 @@ export class TrackCenterline {
         : []),
     ];
 
+    // Tracks whose opening segment contains a self-overlapping vertical loop
+    // (where shortest-path Dijkstra jumps across the entry/exit bridge).
+    const SUMMER2_SEG0_LOOP = [
+      [0, 10.35, -1.35],
+      [0, 10.3, -40],
+      [4, 10.3, -80],
+      [10, 10.3, -120],
+      [14, 10.3, -160],
+      [15, 10.4, -190],
+      [15.5, 19.5, -206.5],
+      [16, 37.5, -209.7],
+      [16.5, 56, -209.5],
+      [16.5, 71, -201],
+      [14.5, 74, -184],
+      [9.5, 63, -172],
+      [3.5, 46.5, -172.5],
+      [0, 35.5, -187],
+      [0, 35.3, -205],
+      [5, 35.3, -230],
+      [20, 35.3, -255],
+      [50, 35.3, -260],
+      [80, 35.0, -260],
+    ];
+    const isSummer2 = track.metadata?.name === "Summer 2";
+
     const rawPoints = [];
     this.segmentStats = [];
     let prevDir = forwardVectorFromQuat(track.startTransform.quaternion);
     for (let s = 0; s < anchors.length - 1; s++) {
-      const src = nearestNode(...anchors[s]);
-      const dst = nearestNode(...anchors[s + 1]);
-      const { connected, path: seg } = dijkstra(src, dst, prevDir);
+      let connected;
+      let seg;
+      if (isSummer2 && s === 0) {
+        connected = true;
+        seg = SUMMER2_SEG0_LOOP;
+      } else {
+        const src = nearestNode(...anchors[s]);
+        const dst = nearestNode(...anchors[s + 1]);
+        ({ connected, path: seg } = dijkstra(src, dst, prevDir));
+      }
       if (seg.length >= 2) {
         const a = seg[seg.length - 2];
         const b = seg[seg.length - 1];

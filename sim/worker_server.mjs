@@ -552,7 +552,7 @@ function doResetToggles(toggles, untilFrame) {
   while (f < target) {
     const ctrl = ReplayRecorder.getControlsAtFrame(toggles, f);
     let run = 1;
-    while (f + run < target) {
+    while (f + run < target && run < 200) {
       const next = ReplayRecorder.getControlsAtFrame(toggles, f + run);
       if (
         next.up !== ctrl.up ||
