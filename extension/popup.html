@@ -1,0 +1,85 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>PolyTrack 1:1 Replay Grabber</title>
+    <style>
+      body {
+        width: 340px;
+        margin: 0;
+        padding: 12px;
+        background: #0f172a;
+        color: #f8fafc;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 12px;
+      }
+      .hdr {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        margin-bottom: 10px;
+      }
+      h1 {
+        font-size: 14px;
+        margin: 0;
+        color: #38bdf8;
+      }
+      .empty {
+        color: #94a3b8;
+        padding: 18px 8px;
+        text-align: center;
+        border: 1px dashed #334155;
+        border-radius: 8px;
+        line-height: 1.5;
+      }
+      .list {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        max-height: 360px;
+        overflow-y: auto;
+      }
+      .row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        background: #1e293b;
+        border-radius: 8px;
+        padding: 8px 10px;
+      }
+      .meta {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .nick { font-weight: 700; }
+      .sub { color: #34d399; font-size: 11px; margin-top: 2px; }
+      .btns { display: flex; gap: 5px; flex-shrink: 0; }
+      button {
+        background: #0284c7;
+        color: #fff;
+        border: none;
+        border-radius: 6px;
+        padding: 5px 8px;
+        font-size: 11px;
+        font-weight: 600;
+        cursor: pointer;
+        font-family: inherit;
+      }
+      button:hover { background: #0369a1; }
+      button.sec { background: #334155; }
+      button.sec:hover { background: #475569; }
+      button.danger { background: #7f1d1d; }
+      button.danger:hover { background: #991b1b; }
+    </style>
+  </head>
+  <body>
+    <div class="hdr">
+      <h1>PolyTrack .replay Grabber</h1>
+      <button id="clearBtn" class="danger">Clear</button>
+    </div>
+    <div id="root"></div>
+    <script src="popup.js"></script>
+  </body>
+</html>

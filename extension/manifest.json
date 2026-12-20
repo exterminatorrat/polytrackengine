@@ -1,0 +1,39 @@
+{
+  "manifest_version": 3,
+  "name": "PolyTrack 1:1 Replay Grabber",
+  "version": "1.0.0",
+  "description": "Passively captures exact 1:1 .replay files when you watch or race ghosts in PolyTrack.",
+  "permissions": ["storage"],
+  "host_permissions": [
+    "https://*.kodub.com/*",
+    "http://localhost/*",
+    "http://127.0.0.1/*"
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "PolyTrack Replay Grabber"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://*.kodub.com/*",
+        "http://localhost/*",
+        "http://127.0.0.1/*"
+      ],
+      "js": ["inject.js"],
+      "run_at": "document_start",
+      "world": "MAIN",
+      "all_frames": true
+    },
+    {
+      "matches": [
+        "https://*.kodub.com/*",
+        "http://localhost/*",
+        "http://127.0.0.1/*"
+      ],
+      "js": ["content.js"],
+      "run_at": "document_start",
+      "all_frames": true
+    }
+  ]
+}
