@@ -263,13 +263,32 @@ if (process.env.WR_CHAIN_WORKER === "1") {
     const reached = bestScore < seedScore;
     let kept = false;
     if (reached) {
-      const trial = masks.slice();
-      for (let i = 0; i < windowFrames; i++) trial[cursor + i] = rendered[i];
-      const check = lapFinish(trial);
-      if (check.fin > 0) {
-        masks.set(trial);
+      let bestTrial = null;
+      let bestTrialFin = bestFrames;
+      // Try pasting with tail time-shift dt in [-180..+40] ms (step 5ms, plus 0)
+      const shifts = [0];
+      for (let d = -5; d >= -180; d -= 5) shifts.push(d);
+      for (let d = 5; d <= 40; d += 5) shifts.push(d);
+      for (const dt of shifts) {
+        const trial = new Uint8Array(masks.length);
+        trial.set(masks.subarray(0, cursor), 0);
+        const pasteLen = Math.max(1, Math.min(windowFrames, windowFrames + dt));
+        for (let i = 0; i < pasteLen; i++) trial[cursor + i] = rendered[i];
+        const dstTailStart = cursor + pasteLen;
+        const srcTailStart = cursor + windowFrames;
+        const copyLen = Math.min(masks.length - srcTailStart, trial.length - dstTailStart);
+        if (copyLen > 0) trial.set(masks.subarray(srcTailStart, srcTailStart + copyLen), dstTailStart);
+        for (let i = dstTailStart + Math.max(0, copyLen); i < trial.length; i++) trial[i] = 1;
+        const check = lapFinish(trial);
+        if (check.fin > 0 && check.fin < bestTrialFin) {
+          bestTrialFin = check.fin;
+          bestTrial = trial;
+        }
+      }
+      if (bestTrial) {
+        masks.set(bestTrial);
         kept = true;
-        bestFrames = check.fin;
+        bestFrames = bestTrialFin;
         gained += Math.max(0, Math.round(seedScore - bestScore));
       }
     }

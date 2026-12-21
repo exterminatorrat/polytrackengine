@@ -18,8 +18,8 @@ const OUT_DIR = process.argv[6] || path.join(REPO, "runs/summer2_tas");
 const RNG_SALT = Number(process.argv[7] || 101);
 const MAX_FRAME = 20000;
 
-// 1=W, 3=W+R, 9=W+L, 5=W+S, 7=W+R+S, 13=W+L+S, 0=coast, 2=R, 8=L, 4=S
-const VALID_MASKS = [1, 3, 9, 5, 7, 13, 0, 2, 8, 4];
+// 1=W, 3=W+R, 9=W+L, 5=W+S, 7=W+R+S, 13=W+L+S, 6=S+R (lift-off drift!), 12=S+L, 0=coast, 2=R, 8=L, 4=S
+const VALID_MASKS = [1, 3, 9, 5, 7, 13, 6, 12, 0, 2, 8, 4];
 const STEER_MASKS = [1, 3, 9];
 
 function ctrlToMask(c) {
@@ -114,7 +114,19 @@ function mutateSegs(segs, startF, bestF, rng) {
 
   for (let op = 0; op < nOps; op++) {
     const r = rng();
-    if (r < 0.50 && activeLen >= 2) {
+    if (r < 0.28 && activeLen >= 2) {
+      // Ripple-shift: edit duration of segment idx and ripple ALL downstream segments by +delta!
+      const idx = Math.floor(rng() * (activeLen - 1));
+      const scales = [1, 2, 4, 8, 15, 30, 60];
+      const scale = scales[Math.floor(rng() * scales.length)];
+      const delta = Math.round((rng() * 2 - 1) * scale) || (rng() < 0.5 ? 1 : -1);
+      const prevEnd = idx === 0 ? startF : out[idx - 1].fEnd;
+      const newEnd = Math.max(prevEnd + 1, out[idx].fEnd + delta);
+      const actualDelta = newEnd - out[idx].fEnd;
+      if (actualDelta !== 0) {
+        for (let j = idx; j < out.length; j++) out[j].fEnd = Math.max(startF + 1, out[j].fEnd + actualDelta);
+      }
+    } else if (r < 0.56 && activeLen >= 2) {
       // Shift a boundary without rippling downstream frames
       const idx = Math.floor(rng() * (activeLen - 1));
       const scales = [1, 2, 4, 8, 15, 30, 60, 120, 250];
@@ -125,7 +137,7 @@ function mutateSegs(segs, startF, bestF, rng) {
       if (hi > lo) {
         out[idx].fEnd = Math.max(lo, Math.min(hi, out[idx].fEnd + delta));
       }
-    } else if (r < 0.66 && activeLen >= 1) {
+    } else if (r < 0.70 && activeLen >= 1) {
       // Window flatten/straighten: replace a range [t0, t1] with a clean mask (breaks wide arcs & jitter!)
       const t0 = startF + Math.floor(rng() * Math.max(50, bestF - startF - 50));
       const dur = 20 + Math.floor(rng() * 500);

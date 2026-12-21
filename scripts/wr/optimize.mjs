@@ -266,7 +266,8 @@ if (process.env.WR_OPT_WORKER === "1") {
       rec.recordFrame(c);
     }
     const [u, thr] = splitVec(vec);
-    const v = evalCandidate(sim0, car0, baseSnap, START_FRAME, endSpan, u, thr, cutoff + 200, finishPos, rec, seedT);
+    const freshSnap = sim0.snapshot();
+    const v = evalCandidate(sim0, car0, freshSnap, START_FRAME, endSpan, u, thr, cutoff + 200, finishPos, rec, seedT);
     if (v.finishF <= 0) return null;
     const ver = verifyReplay(sim0, track0, {
       up: rec.toggles.up, right: rec.toggles.right, down: rec.toggles.down,

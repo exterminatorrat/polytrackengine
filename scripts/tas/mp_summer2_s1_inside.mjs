@@ -105,10 +105,10 @@ function evalToX245(sim, carId, baseSnap, startF, segs, cutoffF = MAX_FRAME, rec
     }
   }
   if (x245F < 0 || minY < 0.25) return { score: 1e9, cp0F, cp1F, x245F };
-  // Wallride entry is around [280, 20, -220]. At x=245, closer to z=-235 and higher speed is HUGE!
-  const zPen = Math.max(0, -235 - x245Z) * 5.0; // each 10m wider costs ~50ms
-  const spdBonus = (x245V - 240) * 5.0;        // each +10 km/h entering wallride saves ~50ms!
-  const impPen = maxImp > 20 ? (maxImp - 20) * 2.0 : 0;
+  // Wallride entry is around [280, 20, -220]. Minimize x245 arrival time while carrying 270+ km/h and avoiding wall slams!
+  const zPen = Math.max(0, -265 - x245Z) * 2.0;
+  const spdBonus = (x245V - 240) * 6.0;
+  const impPen = maxImp > 12 ? (maxImp - 12) * 8.0 : 0;
   const score = x245F + zPen - spdBonus + impPen;
   return { score, cp0F, cp0Z, cp0V, cp1F, cp1Z, cp1V, x245F, x245Z, x245V, minY };
 }

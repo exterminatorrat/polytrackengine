@@ -78,10 +78,12 @@ def collect_demonstrations(
     speed_bonus: float,
     finish_time_bonus: float,
     wall_impulse_threshold: float,
+    track: str | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     # Use 1ms env stepping during demo collection so 1ms-precise TAS replays finish bit-exactly,
     # then aggregate every `substeps` ms into exact (obs, majority_action, summed_reward) tuples!
     env = PolyTrackEnv(
+        track_path=track if track is not None else "vendor/polytrack/0.6.3/tracks/official/summer1.track",
         substeps=1,
         max_frames=max_frames,
         time_penalty=time_penalty,
@@ -162,8 +164,10 @@ def evaluate_policy(
     max_frames: int,
     wall_impulse_threshold: float,
     out_dir: Path,
+    track: str | None = None,
 ) -> int | None:
     env = PolyTrackEnv(
+        track_path=track if track is not None else "vendor/polytrack/0.6.3/tracks/official/summer1.track",
         substeps=substeps,
         max_frames=max_frames,
         wall_impulse_threshold=wall_impulse_threshold,
@@ -216,6 +220,7 @@ def evaluate_policy(
 def main() -> None:
     p = argparse.ArgumentParser(description="Plan-1 Pure BC Pretrainer for PolyTrack PPO")
     p.add_argument("--replays", nargs="+", required=True, help="Autonomous elite .replay paths to clone")
+    p.add_argument("--track", type=str, default="vendor/polytrack/0.6.3/tracks/official/summer1.track")
     p.add_argument("--out-dir", type=str, default="runs/local_bc_warmstart")
     p.add_argument("--substeps", type=int, default=10)
     p.add_argument("--start-frame", type=int, default=9700)
@@ -254,6 +259,7 @@ def main() -> None:
         speed_bonus=args.speed_bonus,
         finish_time_bonus=args.finish_time_bonus,
         wall_impulse_threshold=args.wall_impulse_threshold,
+        track=args.track,
     )
     print(f"Dataset size: {len(obs_arr)} transitions | unique actions: {np.unique(act_arr).tolist()}")
 
@@ -320,9 +326,11 @@ def main() -> None:
         max_frames=args.max_frames,
         wall_impulse_threshold=args.wall_impulse_threshold,
         out_dir=out_dir,
+        track=args.track,
     )
 
     cfg = PPOConfig(
+        track=args.track,
         run_dir=str(out_dir),
         hidden_dim=args.hidden_dim,
         use_layer_norm=True,

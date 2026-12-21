@@ -16,7 +16,7 @@ const OUT_DIR = process.argv[5] || path.join(REPO, "runs/summer2_s1_shred");
 const RNG_SALT = Number(process.argv[6] || 303);
 const MAX_FRAME = 11500;
 
-const VALID_MASKS = [1, 3, 9, 5, 7, 13, 0, 2, 8];
+const VALID_MASKS = [1, 3, 9, 5, 7, 13, 6, 12, 0, 2, 8];
 const STEER_MASKS = [1, 3, 9];
 
 function ctrlToMask(c) {
@@ -98,22 +98,18 @@ function evalS1S2(sim, carId, baseSnap, segs, cutoffF = MAX_FRAME, recordRec = n
       cp1V = s.speedKmh;
     }
     if (cp1F > 0) {
-      if (s.maxImpulse > postImp) postImp = s.maxImpulse;
-      if (s.frames >= cp1F + 350) {
-        postF = s.frames;
-        postV = s.speedKmh;
-        postZ = z;
-        break;
-      }
+      postF = cp1F;
+      postV = cp1V;
+      postZ = cp1Z;
+      break;
     }
   }
   if (cp1F < 0 || postF < 0 || minY < 0.25) return { score: 1e9, cp0F, cp1F };
-  // Objective: minimize CP1 time, strongly prefer clean landing (postV high, postZ inward toward -252, no wall slam!)
-  const zPen = Math.max(0, -252 - cp1Z) * 6.0 + Math.max(0, -252 - postZ) * 8.0;
-  const spdBonus = (postV - 240) * 5.0;
-  const impPen = postImp > 15 ? (postImp - 15) * 4.0 : 0;
-  const score = cp1F + zPen - spdBonus + impPen;
-  return { score, cp0F, cp0Z, cp0V, cp1F, cp1X, cp1Y, cp1Z, cp1V: postV, minY };
+  // Objective: fastest CP1 + high CP1 arrival speed while staying inside z >= -286.8 (cleaner than 15.178s's -287.0!)
+  const zPen = Math.max(0, -286.8 - cp1Z) * 40.0;
+  const spdBonus = (cp1V - 283.4) * 2.5;
+  const score = cp1F + zPen - spdBonus;
+  return { score, cp0F, cp0Z, cp0V, cp1F, cp1X, cp1Y, cp1Z, cp1V, minY };
 }
 
 function mutateSegs(segs, bestF, rng) {
@@ -129,8 +125,20 @@ function mutateSegs(segs, bestF, rng) {
 
   for (let op = 0; op < nOps; op++) {
     const r = rng();
-    if (r < 0.42 && activeLen >= 2) {
-      // Shift boundary
+    if (r < 0.25 && activeLen >= 2) {
+      // Ripple-shift: edit segment duration and shift all downstream boundaries together
+      const idx = Math.floor(rng() * (activeLen - 1));
+      const scales = [2, 5, 12, 30, 75, 160];
+      const scale = scales[Math.floor(rng() * scales.length)];
+      const delta = Math.round((rng() * 2 - 1) * scale) || (rng() < 0.5 ? 1 : -1);
+      const lo = idx === 0 ? 1 : out[idx - 1].fEnd + 1;
+      const newEnd = Math.max(lo, out[idx].fEnd + delta);
+      const actualDelta = newEnd - out[idx].fEnd;
+      if (actualDelta !== 0) {
+        for (let j = idx; j < out.length; j++) out[j].fEnd += actualDelta;
+      }
+    } else if (r < 0.48 && activeLen >= 2) {
+      // Shift single boundary
       const idx = Math.floor(rng() * (activeLen - 1));
       const scales = [2, 5, 12, 30, 75, 180, 400];
       const scale = scales[Math.floor(rng() * scales.length)];
@@ -138,7 +146,7 @@ function mutateSegs(segs, bestF, rng) {
       const lo = idx === 0 ? 1 : out[idx - 1].fEnd + 1;
       const hi = idx + 1 < out.length ? out[idx + 1].fEnd - 1 : bestF + 200;
       if (hi > lo) out[idx].fEnd = Math.max(lo, Math.min(hi, out[idx].fEnd + delta));
-    } else if (r < 0.62 && activeLen >= 1) {
+    } else if (r < 0.65 && activeLen >= 1) {
       // Window flatten/straighten: replace a range [t0, t1] with a single clean mask (kills S-swerves!)
       const t0 = Math.floor(rng() * Math.max(100, bestF - 100));
       const dur = 40 + Math.floor(rng() * 800);
