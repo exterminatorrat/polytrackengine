@@ -98,10 +98,10 @@ function evalLoop(sim, carId, baseSnap, segs, cutoffF = MAX_FRAME, recordRec = n
     }
   }
   if (crossF < 0 || minY < 0.25 || maxImp > 5) return { score: 1e9, crossF: -1 };
-  // Minimize arrival time at z=-198.87 while maximizing speed AND keeping fx >= 0.440 (so upper-deck 90° turn stays fast!)
-  const xPen = Math.abs(crossX - 2.65) * 12.0;
-  const fxPen = Math.max(0, 0.440 - crossFx) * 500.0 + Math.max(0, crossFx - 0.470) * 100.0;
-  const spdBonus = (crossV - 302.4) * 3.5;
+  // Minimize arrival time at z=-198.87 while maximizing speed AND keeping fx >= 0.431 (matching 15.155s's 0.433!)
+  const xPen = Math.abs(crossX - 2.62) * 10.0;
+  const fxPen = Math.max(0, 0.431 - crossFx) * 400.0 + Math.max(0, crossFx - 0.465) * 100.0;
+  const spdBonus = (crossV - 304.0) * 3.5;
   const score = crossF + xPen + fxPen - spdBonus;
   return { score, crossF, crossX, crossY, crossZ, crossV, crossFx };
 }

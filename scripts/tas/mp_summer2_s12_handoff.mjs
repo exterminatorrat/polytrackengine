@@ -8,7 +8,8 @@ import { ReplayRecorder } from "../../sim/replay.mjs";
 const __filename = fileURLToPath(import.meta.url);
 const REPO = path.resolve(".");
 const TRACK_PATH = path.join(REPO, "vendor/polytrack/0.6.3/tracks/official/summer2.track");
-const TAIL_PATH = path.join(REPO, "replays/summer2_wr_15.165s.replay");
+const TAIL_PATH = path.join(REPO, "replays/summer2_wr_latest.replay");
+const TAIL_JOIN_F = 10065;
 
 const SEED_PATH = process.argv[2] || path.join(REPO, "runs/summer2_9517/prefix_9517.replay");
 const START_FRAME = Number(process.argv[3] || 6600);
@@ -285,7 +286,7 @@ if (process.env.IS_WORKER === "1") {
           while (sIdx < segs.length - 1 && f >= segs[sIdx].fEnd) sIdx++;
           m = segs[sIdx].mask;
         } else {
-          m = tailMasks[10072 + dt + (f - crossF)];
+          m = tailMasks[TAIL_JOIN_F + dt + (f - crossF)];
         }
         const s = sim.step(carId, maskToCtrl(m), 1, 15250);
         if (s.hasFinished) {
@@ -302,7 +303,7 @@ if (process.env.IS_WORKER === "1") {
                 while (fsi < segs.length - 1 && ff >= segs[fsi].fEnd) fsi++;
                 fm = segs[fsi].mask;
               } else {
-                fm = tailMasks[10072 + dt + (ff - crossF)];
+                fm = tailMasks[TAIL_JOIN_F + dt + (ff - crossF)];
               }
               const fc = maskToCtrl(fm);
               frec.recordFrame(fc);
